@@ -1,0 +1,79 @@
+# Imprint Style Profile Template
+# ================================
+# This is the empty template. After running extract_style.py + analyze_style.py,
+# this file will be populated with the user's actual communication patterns.
+#
+# Copy this to ~/.hermes/data/imprint/style_profile.yaml to start fresh.
+
+# Profile metadata
+meta:
+  created: ""          # ISO timestamp when first created
+  last_updated: ""    # ISO timestamp of last analysis run
+  messages_analyzed: 0  # Total messages used in analysis
+  voice_transcripts_analyzed: 0  # Total voice transcripts used
+  analysis_version: "0.1.0"
+
+# Vocabulary patterns
+vocabulary:
+  favorite_words: []        # Words used frequently (10-20)
+  signature_phrases: []     # Repeated expressions or phrases (3-10)
+  words_never_used: []      # Common AI/formal words this person never uses (10+)
+  descriptive_style: ""     # One sentence: how do they describe things?
+
+# Sentence structure patterns
+sentence_structure:
+  average_length: ""        # short/medium/long + word count estimate
+  fragments: ""             # Do they use fragments? How often? Why?
+  run_ons: ""               # Do they use run-on sentences? How?
+  questions: ""              # Do they ask questions? What kind?
+
+# Swearing patterns
+swearing:
+  frequency: ""             # none/rare/moderate/high/very high
+  common: []                 # Actual swear words they use
+  context: ""               # When and why they swear
+  placement: ""             # Where in sentences
+
+# Tone and personality
+tone:
+  default: ""               # Their default emotional tone
+  humor: ""                 # Their humor style
+  formality: ""             # Formality level
+  warmth: ""                # Warmth level
+
+# Voice-specific patterns (from voice transcripts)
+voice_patterns:
+  filler_words: []          # Filler words: like, you know, basically
+  sentence_starts: []       # How they typically start thoughts
+  rhythm: ""                # Their speech rhythm
+  pauses: ""                # How they handle pauses
+  length: ""                # Voice vs text message length comparison
+
+# Punctuation habits
+punctuation:
+  style: ""                 # minimal/moderate/heavy
+  exclamation: ""           # rare/occasional/frequent
+  ellipsis: ""              # Do they use ... ?
+  caps: ""                  # Do they use caps for emphasis?
+
+# Message structure
+message_structure:
+  starts: ""                # How they start messages
+  ends: ""                  # How they end messages
+  transitions: ""           # How they move between ideas
+  length: ""                # Typical message length
+
+# Communication habits
+communication_habits:
+  directness: ""            # How direct are they?
+  detail_level: ""          # Lots of detail or brief?
+  opinion_giving: ""         # Do they state opinions freely?
+  question_asking: ""        # Do they ask lots of questions?
+
+# Example messages (for reference)
+examples:
+  typical_short: ""         # A typical short message
+  typical_medium: ""        # A typical medium-length message
+  typical_long: ""           # A typical long message
+  with_swearing: ""         # A message showing their swearing pattern
+  with_humor: ""            # A message showing their humor style

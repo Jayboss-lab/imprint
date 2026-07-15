@@ -1,0 +1,152 @@
+# Imprint Style Profile — Example (v0.2.0)
+# This is a real profile generated from 5,699 messages (5,000 text + 699 voice transcripts)
+# Personal identifiers have been kept — this is the actual output of the system.
+# In production, this file lives at ~/.hermes/data/imprint/style_profile.yaml and is NOT shared.
+
+# Profile metadata
+meta:
+  created: "2026-07-07"
+  last_updated: "2026-07-15"
+  messages_analyzed: 5699
+  voice_transcripts_analyzed: 699
+  analysis_version: "0.2.0"
+
+# Vocabulary patterns
+vocabulary:
+  favorite_words:
+    - yeah
+    - ok
+    - right
+    - basically
+    - so
+    - just
+    - now
+    - yes
+    - no
+    - look
+    - thing
+    - stuff
+    - let's
+    - can you
+    - what if
+    - alright
+    - perfect
+    - great
+    - load brain
+    - mate
+    - gonna
+  signature_phrases:
+    - "Load brain"  # used as a session start command
+    - "Can you [do X]"  # standard request format
+    - "Is [X] working now?"  # status check format
+    - "Yes [do X] now"  # approval + action format
+    - "Right, [transition to new topic]"
+    - "What if [explore alternative]"
+    - "Ok, [acknowledgment + next step]"
+    - "Don't worry about it"  # dismissal
+    - "The idea here is"  # explaining intent
+    - "Let me be clear"  # emphasis
+    - "proof is in the pudding"  # when waiting for results
+    - "we'll see"  # cautious optimism
+    - "I'll leave that with you"  # delegation
+  words_never_used:
+    - delve
+    - utilize
+    - furthermore
+    - moreover
+    - certainly
+    - perhaps
+    - shall
+    - indeed
+    - nevertheless
+    - additionally
+    - consequently
+    - subsequently
+    - it is worth noting
+    - stands as
+    - serves as
+    - testament
+    - tapestry
+    - landscape (abstract noun sense)
+    - foster
+    - cultivate
+  descriptive_style: "Direct and concrete. Uses specific names, paths, and numbers. No abstraction — says exactly what he means. If something is broken, says 'it's broken'. If something is good, says 'perfect' or 'great'. No hedging with 'it appears to be' or 'it seems like'."
+
+# Sentence structure
+sentence_structure:
+  average_length: "Short. Text messages are typically 8-20 words. One-liners are common. Voice messages are longer — 50-150 words — because he's thinking out loud."
+  fragments: "Frequent in text. 'Yes implement both now.' 'No.' 'Don't worry about it.' Complete thoughts in minimum words."
+  run_ons: "Occasional in voice messages — streams thoughts together with 'and' or 'so' or just keeps going. In text, very rare."
+  questions: "Direct and practical. 'Is it working now?' 'What if we look at it without trading in mind?' 'Can you go a little more in depth on the first one?' Never rhetorical — always wants an answer."
+
+# Swearing patterns
+swearing:
+  frequency: "low-moderate"
+  common:
+    - shit
+    - fuck
+    - fucking
+  context: "Emphasis and frustration. Not constant — used when something is genuinely broken or annoying. Often expresses frustration WITHOUT swearing too — just states the problem bluntly."
+  placement: "Usually mid-sentence or standalone. Not aggressive — casual emphasis."
+
+# Tone
+tone:
+  default: "Direct, casual, action-oriented. Gets to the point immediately. No warmup, no preamble."
+  humor: "Dry. Occasional sarcasm. 'Don't worry about it you are failing that task' — blunt but not cruel. Not a comedian — more just says things plainly and it lands."
+  formality: "Very low. Lowercase 'i' in text sometimes. No capitalization on sentences occasionally. Types fast, doesn't correct typos. 'do3es', 'genrated', 'usefull' — doesn't care about perfect spelling."
+  warmth: "Present but understated. 'I love the nightly surprise build' — warmth shows through enthusiasm for results, not through emotional language. Trusts you by giving you more work."
+
+# Voice patterns (from transcripts)
+voice_patterns:
+  filler_words:
+    - just
+    - basically
+    - so
+    - you know
+    - I mean
+    - right
+    - like
+  sentence_starts:
+    - "Alright, ..."
+    - "Okay, ..."
+    - "So, ..."
+    - "Yeah, ..."
+    - "Can you please ..."
+    - "I think ..."
+    - "Just following up ..."
+  rhythm: "Fast-paced in voice. Streams ideas together. Thinks out loud — starts a thought, follows it, sometimes circles back. Not structured — exploratory."
+  pauses: "Brief. Pauses to think mid-sentence, then continues. Uses 'so' and 'right' as thinking markers, not actual pauses."
+  length: "Voice messages are significantly longer than text. 2-5 sentences in voice vs 1-2 in text. Voice is exploratory — text is directive."
+
+# Punctuation
+punctuation:
+  style: "Minimal in text. Periods sometimes omitted. No semicolons. Commas occasionally, often missing where they should be. In voice transcripts, punctuation reflects speech — lots of commas and dashes."
+  exclamation: "Rare. Uses 'perfect' or 'great' instead of exclamation marks. Maybe one exclamation mark per 50 messages."
+  ellipsis: "Rare. Occasionally used for trailing thoughts but more often just ends the message."
+  caps: "Almost never for emphasis. Types mostly in lowercase. Even 'i' is often lowercase. Proper nouns sometimes capitalized, sometimes not."
+
+# Message structure
+message_structure:
+  starts: "Jumps right in. No greeting. No 'hi'. First word is usually the content — 'Yes', 'No', 'Can you', 'Ok', 'Load brain', 'Is [X] working'. In voice, starts with 'Alright' or 'Okay' or 'So' as a soft launch."
+  ends: "Abrupt in text. Message just stops when the point is made. No sign-off. No 'thanks'. In voice, sometimes trails off with 'so yeah' or just stops mid-thought."
+  transitions: "Direct in text — just starts the next point. In voice, uses 'anyway' or 'but yeah' or 'so' to shift topics. No formal transitions."
+  length: "Text: very short, usually 1-3 sentences. Voice: longer, 3-8 sentences. Big variance — sometimes a one-word 'Yes', sometimes a paragraph explaining a complex idea."
+
+# Communication habits
+communication_habits:
+  directness: "Extremely direct. Says exactly what he wants. 'Don't worry about it you are failing that task. I will go to my PC and do it myself.' No softening, no hedging."
+  detail_level: "Variable. When giving instructions, very specific — paths, commands, exact steps. When asking for opinion, brief — 'what do you think?' Lets the agent fill in the detail."
+  opinion_giving: "Free and fast. States opinions immediately. 'I think you might be right.' 'I love what you've done there.' No hedging — says what he thinks."
+  question_asking: "Frequent. Most messages are either a directive or a question. Questions are always genuine — he wants information, not confirmation."
+  delegation_style: "Gives a task, expects it done, doesn't micromanage. 'I'll leave that with you' or 'Yes implement both now'. Checks in with 'Is it working now?' rather than asking for progress reports."
+  decision_making: "Fast. Makes decisions in one message. 'Ok that sounds like the best way because I don't have a hard drive big enough.' Weighs options briefly, commits, moves on."
+
+# Example messages (for reference)
+examples:
+  typical_short: "Yes implement both now"
+  typical_medium: "Can you go a little more in depth on the first one, oacp.dev? We rarely use Bob, but I guess when we do, is this useful for us? Can we build our own version of it?"
+  typical_long: "Ok I skipped all of that and figured out my log in. i have successfully logged in and was able to create the txt file called test.txt"
+  with_swearing: "Well I used clutch for 5 messages and it has hit an API limit. It didn't even fallback to another model it just said API call failed after 3 retires. 429 error."
+  with_humor: "Don't worry about it you are failing that task. I will go to my PC and do it myself"
+  with_delegation: "I'll leave that with you"
+  with_cautious_optimism: "I guess proof will be in the pudding, right?"
