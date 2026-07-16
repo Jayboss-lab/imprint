@@ -78,8 +78,36 @@ def load_config(config_path: Path) -> dict:
 
 
 def compute_hash(content: str) -> str:
-    """Compute a short hash of content for version tracking."""
+    """Compute a short SHA-256 hash of content for version tracking."""
     return hashlib.sha256(content.encode()).hexdigest()[:12]
+
+
+VOLATILE_META_KEYS = {"source_hash", "compiled_hash", "last_compiled"}
+
+
+def canonical_profile_hash(profile_path: Path) -> str:
+    """
+    Compute the canonical hash of the analytical profile, excluding volatile
+    compilation metadata (source_hash, compiled_hash, last_compiled).
+    Uses deterministic serialization with stable key ordering.
+    """
+    import json
+    try:
+        import yaml
+        with open(profile_path) as f:
+            data = yaml.safe_load(f) or {}
+    except ImportError:
+        return ""
+    
+    # Remove volatile keys from meta
+    meta = data.get("meta", {})
+    for key in VOLATILE_META_KEYS:
+        meta.pop(key, None)
+    data["meta"] = meta
+    
+    # Deterministic serialization
+    canonical = json.dumps(data, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return compute_hash(canonical)
 
 
 def get_confident_traits(profile: dict, threshold: float) -> dict:
@@ -415,12 +443,30 @@ def main():
     
     # Calculate hashes
     runtime_hash = compute_hash(normal_block)
-    source_hash = compute_hash(profile_path.read_text())
+    source_hash = canonical_profile_hash(profile_path)
     
     print(f"Runtime profile compiled: {DEFAULT_RUNTIME}")
     print(f"Write-as-user profile: {write_path}")
-    print(f"Runtime hash: {runtime_hash[:8]}")
-    print(f"Source hash: {source_hash[:8]}")
+    print(f"Runtime hash: {runtime_hash}")
+    print(f"Canonical source hash: {source_hash}")
+    
+    # Enforce max_runtime_block_size if configured
+    max_size = config.get("max_runtime_block_size", 0)
+    if max_size > 0 and len(normal_block) > max_size:
+        print(f"Warning: Runtime block ({len(normal_block)} chars) exceeds max_runtime_block_size ({max_size}).")
+        print("Reducing lower-priority traits...")
+        # Remove write-as-user-only traits to reduce size
+        normal_block = compile_normal_mode(
+            {k: v for k, v in traits.items() if not v.get("write_as_user_only")},
+            profile
+        )
+        if len(normal_block) > max_size:
+            print(f"ERROR: Runtime block still {len(normal_block)} chars after reduction. Cannot fit.")
+            return
+        runtime_hash = compute_hash(normal_block)
+        with open(DEFAULT_RUNTIME, "w") as f:
+            f.write(normal_block)
+        print(f"Reduced runtime block: {len(normal_block)} chars, new hash: {runtime_hash}")
     
     # Update profile metadata atomically
     try:
@@ -437,11 +483,22 @@ def main():
         with open(tmp_path, "w") as f:
             yaml.dump(profile_data, f, default_flow_style=False, sort_keys=False)
         tmp_path.replace(profile_path)
-        print(f"Profile metadata updated: source_hash={source_hash[:8]}, compiled_hash={runtime_hash[:8]}")
+        print(f"Profile metadata updated atomically")
     except ImportError:
         print("Warning: PyYAML not available — profile metadata not updated")
     except Exception as e:
         print(f"Warning: Could not update profile metadata: {e}")
+        return
+    
+    # Verify: reload profile and recompute canonical hash
+    recomputed_hash = canonical_profile_hash(profile_path)
+    if recomputed_hash != source_hash:
+        print(f"ERROR: Canonical hash changed after metadata update!")
+        print(f"  Before: {source_hash}")
+        print(f"  After:  {recomputed_hash}")
+        print("The volatile metadata exclusion is not working correctly.")
+        return
+    print(f"✓ Canonical hash verified after metadata update: {recomputed_hash}")
     
     if args.dry_run:
         print("\n" + "=" * 60)
