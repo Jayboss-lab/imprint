@@ -1,0 +1,35 @@
+# Imprint Configuration
+# ======================
+# Copy this file to ~/.hermes/data/imprint/config.yaml and edit as needed.
+# Do NOT hardcode personal paths in the skill code — read them from here.
+
+# Path to the source-of-truth file where the runtime profile is injected.
+# The compiler will replace only the content between the IMPRINT markers.
+source_of_truth_path: ""
+
+# If left empty, the compiler will skip runtime injection and just write
+# the compiled profile to ~/.hermes/data/imprint/runtime_profile.txt
+
+# Profile maturity thresholds
+maturity:
+  observing:
+    min_messages: 0
+    min_sessions: 0
+  early:
+    min_messages: 100
+    min_sessions: 5
+  developing:
+    min_messages: 500
+    min_sessions: 20
+  stable:
+    min_messages: 2000
+    min_sessions: 50
+
+# Confidence threshold for promoting a trait to runtime
+runtime_confidence_threshold: 0.6
+
+# How many sessions a pattern must appear in before it's considered stable
+min_sessions_for_stability: 3
+
+# Maximum runtime instruction block size (characters)
+max_runtime_block_size: 2000

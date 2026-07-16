@@ -1,79 +1,239 @@
-# Imprint Style Profile Template
-# ================================
-# This is the empty template. After running extract_style.py + analyze_style.py,
-# this file will be populated with the user's actual communication patterns.
+# Imprint Style Profile Template v0.3
+# =====================================
+# This is the empty template. After running extract_style.py + compute_stats.py +
+# analyze_style.py, this file will be populated with the user's actual communication
+# patterns and preferences.
 #
 # Copy this to ~/.hermes/data/imprint/style_profile.yaml to start fresh.
 
-# Profile metadata
+# ── Metadata ──────────────────────────────────────────────
 meta:
-  created: ""          # ISO timestamp when first created
-  last_updated: ""    # ISO timestamp of last analysis run
-  messages_analyzed: 0  # Total messages used in analysis
-  voice_transcripts_analyzed: 0  # Total voice transcripts used
-  analysis_version: "0.1.0"
+  profile_version: "0.3.0"
+  schema_version: "0.3.0"
+  created: ""               # ISO timestamp
+  last_updated: ""         # ISO timestamp of last analysis
+  last_compiled: ""         # ISO timestamp of last runtime compilation
+  source_hash: ""           # Hash of source data used for this profile
+  compiled_hash: ""        # Hash of the compiled runtime block
 
-# Vocabulary patterns
-vocabulary:
-  favorite_words: []        # Words used frequently (10-20)
-  signature_phrases: []     # Repeated expressions or phrases (3-10)
-  words_never_used: []      # Common AI/formal words this person never uses (10+)
-  descriptive_style: ""     # One sentence: how do they describe things?
+# ── Evidence Window ───────────────────────────────────────
+evidence:
+  messages_analyzed: 0      # Total messages in this analysis
+  voice_transcripts: 0      # Voice transcripts in this analysis
+  text_messages: 0          # Text messages in this analysis
+  sessions_covered: 0       # Distinct sessions represented
+  date_range:
+    start: ""               # ISO date of earliest message
+    end: ""                 # ISO date of latest message
+  last_extraction: ""       # ISO timestamp of last extraction run
 
-# Sentence structure patterns
-sentence_structure:
-  average_length: ""        # short/medium/long + word count estimate
-  fragments: ""             # Do they use fragments? How often? Why?
-  run_ons: ""               # Do they use run-on sentences? How?
-  questions: ""              # Do they ask questions? What kind?
+# ── Profile Maturity ──────────────────────────────────────
+# observing → early → developing → stable
+maturity: "observing"
 
-# Swearing patterns
-swearing:
-  frequency: ""             # none/rare/moderate/high/very high
-  common: []                 # Actual swear words they use
-  context: ""               # When and why they swear
-  placement: ""             # Where in sentences
+# ── Deterministic Statistics (from compute_stats.py) ──────
+# These are computed by code, not interpreted by an LLM.
+statistics:
+  text:
+    message_count: 0
+    avg_length_chars: 0
+    median_length_chars: 0
+    avg_sentence_length: 0
+    sentence_length_distribution: []   # histogram of sentence lengths
+    question_frequency: 0             # questions per 100 messages
+    profanity_per_1000: 0
+    exclamation_rate: 0                # per 100 messages
+    ellipsis_rate: 0
+    dash_rate: 0
+    caps_rate: 0                       # % of messages with caps emphasis
+    top_words: []                      # top 20 frequent words
+    top_bigrams: []                    # top 10 bigrams
+    top_trigrams: []                   # top 10 trigrams
+    common_openings: []                # top 10 first-3-word sequences
+    common_endings: []                 # top 10 last-3-word sequences
+  voice:
+    message_count: 0
+    avg_length_chars: 0
+    median_length_chars: 0
+    avg_sentence_length: 0
+    filler_word_frequency: {}          # word → count per 1000 words
+    top_words: []
+    common_openings: []
+    common_endings: []
+  comparison:
+    text_vs_voice_length_ratio: 0      # voice avg / text avg
+    formality_proxy_diff: 0            # difference in formal word usage
+    filler_rate_diff: 0                # voice fillers - text fillers
+  preference_signals:
+    corrections: 0                     # user corrected the agent
+    complaints: 0                      # user expressed dissatisfaction
+    simplify_requests: 0              # user asked to simplify/shorten
+    detail_requests: 0                 # user asked for more detail
+    positive_feedback: 0               # user expressed satisfaction
 
-# Tone and personality
-tone:
-  default: ""               # Their default emotional tone
-  humor: ""                 # Their humor style
-  formality: ""             # Formality level
-  warmth: ""                # Warmth level
+# ── Communication Style (LLM-interpreted) ─────────────────
+# How the user communicates — their natural patterns.
+communication_style:
+  vocabulary:
+    frequent_words: []                  # words used often (from stats + LLM)
+    signature_phrases: []               # recurring expressions
+    avoid_words: []                     # words unlikely in their vocabulary (was "words_never_used")
+    descriptive_style: ""               # how they describe things
+    confidence: 0.0
 
-# Voice-specific patterns (from voice transcripts)
-voice_patterns:
-  filler_words: []          # Filler words: like, you know, basically
-  sentence_starts: []       # How they typically start thoughts
-  rhythm: ""                # Their speech rhythm
-  pauses: ""                # How they handle pauses
-  length: ""                # Voice vs text message length comparison
+  sentence_structure:
+    avg_length: ""                      # short/medium/long + word estimate
+    fragments: ""                       # fragment usage
+    run_ons: ""                         # run-on usage
+    questions: ""                        # question patterns
+    confidence: 0.0
 
-# Punctuation habits
-punctuation:
-  style: ""                 # minimal/moderate/heavy
-  exclamation: ""           # rare/occasional/frequent
-  ellipsis: ""              # Do they use ... ?
-  caps: ""                  # Do they use caps for emphasis?
+  directness:
+    level: ""                            # very direct / moderate / indirect
+    examples: []                         # supporting examples
+    confidence: 0.0
 
-# Message structure
-message_structure:
-  starts: ""                # How they start messages
-  ends: ""                  # How they end messages
-  transitions: ""           # How they move between ideas
-  length: ""                # Typical message length
+  formality:
+    level: ""                            # very low / low / medium / high
+    evidence: ""                         # what supports this rating
+    confidence: 0.0
 
-# Communication habits
-communication_habits:
-  directness: ""            # How direct are they?
-  detail_level: ""          # Lots of detail or brief?
-  opinion_giving: ""         # Do they state opinions freely?
-  question_asking: ""        # Do they ask lots of questions?
+  profanity:
+    frequency: ""                       # none / rare / moderate / high
+    common_words: []                    # actual profanity used
+    context: ""                          # when and why
+    placement: ""                        # where in sentences
+    confidence: 0.0
 
-# Example messages (for reference)
+  humor:
+    style: ""                             # dry / sarcastic / self-deprecating / none
+    examples: []
+    confidence: 0.0
+
+  warmth:
+    level: ""                             # cold / neutral / warm / very warm
+    evidence: ""
+    confidence: 0.0
+
+  punctuation:
+    style: ""                             # minimal / moderate / heavy
+    exclamation: ""                       # rare / occasional / frequent
+    ellipsis: ""                          # usage pattern
+    caps: ""                              # caps for emphasis?
+    confidence: 0.0
+
+  voice_patterns:
+    filler_words: []                     # from voice transcripts
+    sentence_starts: []                  # how they start spoken thoughts
+    rhythm: ""                             # fast / measured / stream-of-consciousness
+    pauses: ""                             # how they handle pauses
+    length_vs_text: ""                     # longer / shorter / similar
+    confidence: 0.0
+
+  message_structure:
+    starts: ""                             # how they begin messages
+    ends: ""                               # how they end messages
+    transitions: ""                        # how they shift topics
+    typical_length: ""                     # one-liners / short / medium / long / varies
+    confidence: 0.0
+
+# ── Communication Preferences (LLM-interpreted) ──────────
+# How the user prefers information communicated TO them.
+communication_preferences:
+  response_length:
+    preferred: ""                          # short / medium / long / varies
+    confidence: 0.0
+
+  explanation_depth:
+    preferred: ""                          # brief / moderate / detailed / varies
+    confidence: 0.0
+
+  jargon_tolerance:
+    level: ""                              # high / medium / low
+    explain_terms: ""                      # always / sometimes / never
+    confidence: 0.0
+
+  simplicity_vs_detail:
+    preference: ""                         # simple / detailed / depends on context
+    confidence: 0.0
+
+  bluntness_tolerance:
+    level: ""                              # high / medium / low
+    confidence: 0.0
+
+  context_preference:
+    amount: ""                             # minimal / moderate / lots
+    conclusions_first: false               # prefers conclusion before reasoning
+    confidence: 0.0
+
+  instruction_style:
+    preference: ""                         # step-by-step / prose / bullet points
+    confidence: 0.0
+
+  follow_up_questions:
+    welcome: ""                            # yes / no / sometimes
+    confidence: 0.0
+
+  decision_making:
+    style: ""                              # fast / deliberative / mixed
+    prefers: ""                             # options / firm recommendation
+    confidence: 0.0
+
+  agent_profanity:
+    tolerance: ""                          # none / casual / matches user
+    confidence: 0.0
+
+# ── Response Signals ──────────────────────────────────────
+# Examples of responses the user reacts to.
+positive_signals:
+  # Messages where the user expressed satisfaction with a response style
+  examples: []
+  # Patterns identified from positive reactions
+  patterns: []
+
+negative_signals:
+  # Messages where the user corrected, rejected, or asked to simplify
+  examples: []
+  # Patterns identified from negative reactions
+  patterns: []
+
+# ── Runtime Safety ────────────────────────────────────────
+# Which traits are safe for normal assistant mode vs. write-as-user mode
+runtime_safe:
+  # These traits are applied in normal assistant responses
+  normal_mode:
+    response_length: true
+    explanation_depth: true
+    jargon_tolerance: true
+    directness_level: true
+    conclusions_first: true
+    instruction_style: true
+    avoid_words: true
+    formality: true
+    humor: true
+    warmth: true
+
+  # These traits are ONLY applied in explicit "write as user" mode
+  write_as_user_only:
+    force_signature_phrases: true
+    replicate_typos: true
+    match_exact_message_length: true
+    replicate_profanity_pattern: true
+    replicate_punctuation_quirks: true
+
+# ── Examples (for reference) ──────────────────────────────
 examples:
-  typical_short: ""         # A typical short message
-  typical_medium: ""        # A typical medium-length message
-  typical_long: ""           # A typical long message
-  with_swearing: ""         # A message showing their swearing pattern
-  with_humor: ""            # A message showing their humor style
+  typical_short: ""
+  typical_medium: ""
+  typical_long: ""
+  with_profanity: ""
+  with_humor: ""
+  with_delegation: ""
+
+# ── Version History ──────────────────────────────────────
+# Track profile changes for rollback support
+history:
+  - version: ""
+    timestamp: ""
+    changes: ""
+    hash: ""

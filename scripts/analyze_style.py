@@ -1,24 +1,16 @@
 #!/usr/bin/env python3
 """
-Imprint: Analyze cached user messages and generate/update the style profile.
+Imprint: Analyze messages and generate/update the v0.3 style profile.
 
-Reads cached messages from the extraction step, sends them to an LLM with a
-structured analysis prompt, and writes the results to style_profile.yaml.
+Reads cached messages + computed statistics, generates an LLM analysis prompt
+that asks the model to interpret the evidence (not invent it), and outputs
+a v0.3 profile schema compatible with compile_runtime_profile.py.
 
-The analysis is done by the LLM (the agent running this script) — the script
-formats the messages and outputs the analysis prompt, then the agent processes
-it and writes the profile. This is because the agent has direct LLM access
-through its normal conversation flow.
-
-In standalone mode (if run outside an agent context), the script can use
-the Hermes API to do the analysis.
+The script generates the prompt file. The active agent processes it and writes
+the profile. This is an agent-assisted step, not a fully automated one.
 
 Usage:
-    python3 analyze_style.py [--max-messages N] [--output PATH]
-
-Options:
-    --max-messages N   Maximum messages to include in analysis (default: 1000)
-    --output PATH      Output path for style profile (default: ~/.hermes/data/imprint/style_profile.yaml)
+    python3 analyze_style.py [--max-messages N] [--char-budget N] [--output PATH]
 """
 
 import json
@@ -27,23 +19,19 @@ import argparse
 from pathlib import Path
 from datetime import datetime
 
-# Paths
 HERMES_HOME = Path.home() / ".hermes"
 DATA_DIR = HERMES_HOME / "data" / "imprint"
 CACHE_DIR = DATA_DIR / "message_cache"
 DEFAULT_OUTPUT = DATA_DIR / "style_profile.yaml"
 
-# Template path
-TEMPLATE_PATH = Path(__file__).parent.parent / "templates" / "style_profile_template.yaml"
-
 
 def load_cached_messages() -> tuple[list, list]:
     """Load cached text and voice messages."""
-    text_path = CACHE_DIR / "text_messages.json"
-    voice_path = CACHE_DIR / "voice_messages.json"
-    
     text_messages = []
     voice_messages = []
+    
+    text_path = CACHE_DIR / "text_messages.json"
+    voice_path = CACHE_DIR / "voice_messages.json"
     
     if text_path.exists():
         with open(text_path) as f:
@@ -56,6 +44,15 @@ def load_cached_messages() -> tuple[list, list]:
     return text_messages, voice_messages
 
 
+def load_computed_stats() -> dict | None:
+    """Load deterministic statistics from compute_stats.py."""
+    stats_path = CACHE_DIR / "computed_stats.json"
+    if stats_path.exists():
+        with open(stats_path) as f:
+            return json.load(f)
+    return None
+
+
 def load_existing_profile() -> dict | None:
     """Load existing style profile if it exists."""
     if DEFAULT_OUTPUT.exists():
@@ -64,20 +61,19 @@ def load_existing_profile() -> dict | None:
             with open(DEFAULT_OUTPUT) as f:
                 return yaml.safe_load(f)
         except ImportError:
-            # No yaml module — return None, we'll write manually
             return None
     return None
 
 
-def prepare_analysis_input(text_messages: list, voice_messages: list, max_messages: int, char_budget: int = 80000) -> str:
-    """
-    Format messages into a text block for LLM analysis.
-    
-    We include a diverse sample — not just the most recent, but spread across
-    the full history to capture style evolution. Total output is capped by
-    char_budget to keep the prompt within LLM context limits.
-    """
-    # Truncate individual messages to 500 chars each (style signal, not full content)
+def filter_natural_messages(messages: list) -> list:
+    """Filter to only high-confidence natural messages for style analysis."""
+    return [m for m in messages if m.get("message_type", "natural") == "natural" 
+            and m.get("confidence", 0.5) >= 0.5]
+
+
+def prepare_analysis_input(text_messages: list, voice_messages: list,
+                           max_messages: int, char_budget: int = 80000) -> str:
+    """Format messages into a text block for LLM analysis, capped by char_budget."""
     MAX_MSG_CHARS = 500
     
     def truncate(content: str) -> str:
@@ -85,15 +81,19 @@ def prepare_analysis_input(text_messages: list, voice_messages: list, max_messag
             return content[:MAX_MSG_CHARS] + " [...]"
         return content
     
+    # Filter to natural messages only
+    text_natural = filter_natural_messages(text_messages)
+    voice_natural = filter_natural_messages(voice_messages)
+    
     # Sample text messages across full history
-    if len(text_messages) > max_messages:
-        step = len(text_messages) // max_messages
+    if len(text_natural) > max_messages:
+        step = len(text_natural) // max_messages
         sampled = []
-        for i in range(0, len(text_messages), step):
-            sampled.extend(text_messages[i:i+1])
+        for i in range(0, len(text_natural), step):
+            sampled.extend(text_natural[i:i+1])
             if len(sampled) >= max_messages:
                 break
-        recent = text_messages[-50:]
+        recent = text_natural[-50:]
         sampled.extend(recent)
         seen_ids = set()
         deduped = []
@@ -101,34 +101,34 @@ def prepare_analysis_input(text_messages: list, voice_messages: list, max_messag
             if msg["id"] not in seen_ids:
                 seen_ids.add(msg["id"])
                 deduped.append(msg)
-        text_messages = deduped[:max_messages]
+        text_natural = deduped[:max_messages]
     
     # Sample voice messages (cap at 50)
-    if len(voice_messages) > 50:
-        step = len(voice_messages) // 50
-        voice_messages = voice_messages[::step][:50]
+    if len(voice_natural) > 50:
+        step = len(voice_natural) // 50
+        voice_natural = voice_natural[::step][:50]
     
     # Build output with character budget
     lines = []
     lines.append("=" * 60)
-    lines.append("TEXT MESSAGES")
+    lines.append("TEXT MESSAGES (natural, high-confidence)")
     lines.append("=" * 60)
     current_chars = sum(len(l) for l in lines)
     
-    for msg in text_messages:
+    for msg in text_natural:
         entry = f"\n--- [{msg.get('date', 'unknown')[:10]}] ---\n{truncate(msg['content'])}"
-        if current_chars + len(entry) > char_budget * 0.7:  # Save 30% for voice
+        if current_chars + len(entry) > char_budget * 0.7:
             break
         lines.append(entry)
         current_chars += len(entry)
     
-    if voice_messages:
+    if voice_natural:
         lines.append("\n" + "=" * 60)
-        lines.append("VOICE MESSAGE TRANSCRIPTS")
+        lines.append("VOICE MESSAGE TRANSCRIPTS (natural)")
         lines.append("=" * 60)
         current_chars = sum(len(l) for l in lines)
         
-        for msg in voice_messages:
+        for msg in voice_natural:
             entry = f"\n--- [{msg.get('date', 'unknown')[:10]}] ---\n{truncate(msg['content'])}"
             if current_chars + len(entry) > char_budget:
                 break
@@ -138,107 +138,84 @@ def prepare_analysis_input(text_messages: list, voice_messages: list, max_messag
     return "\n".join(lines)
 
 
-def build_analysis_prompt(analysis_input: str, existing_profile: dict | None) -> str:
-    """Build the full LLM analysis prompt."""
+def build_analysis_prompt(analysis_input: str, computed_stats: dict | None,
+                          existing_profile: dict | None) -> str:
+    """Build the v0.3 LLM analysis prompt."""
+    
+    stats_section = ""
+    if computed_stats:
+        stats_section = f"""
+DETERMINISTIC STATISTICS (computed by code, not by you):
+{json.dumps(computed_stats, indent=2)}
+
+These statistics are EVIDENCE. Interpret them. Do not contradict them.
+For example, if profanity_per_1000 is 0.5, the frequency is "rare", not "high".
+If the avg_length_chars is 45, the user writes short messages.
+"""
     
     profile_context = ""
     if existing_profile:
         profile_context = f"""
-You are UPDATING an existing style profile. Here is the current profile:
+You are UPDATING an existing v0.3 profile. Current profile:
 {json.dumps(existing_profile, indent=2)}
 
-Refine and update it based on the new messages below. Keep what's still accurate,
-update what's changed, and add new patterns you discover. The profile should get
-richer and more precise over time.
+Refine based on new evidence below. Keep stable traits, update changed ones.
+Do not amplify traits — converge toward the user, not exaggerate them.
 """
     
-    prompt = f"""{profile_context}
-You are a communication style analyst. Below are real messages from a person.
-Analyze their communication style and generate a YAML style profile.
+    return f"""{profile_context}{stats_section}
+You are a communication style analyst. Below are real messages from a person,
+plus deterministic statistics computed from their full message history.
 
-The messages include both text messages and voice message transcripts.
-Voice transcripts capture how this person SPEAKS (more conversational, longer,
-with filler words). Text messages capture how they WRITE (more condensed,
-possibly different vocabulary).
+Analyze their communication and generate a YAML profile using the v0.3 schema.
+The profile has TWO main sections that must be kept separate:
 
-Here are the messages:
+A. COMMUNICATION STYLE — how the user communicates (their natural patterns):
+   vocabulary, sentence structure, directness, formality, profanity, humor,
+   warmth, punctuation, voice patterns, message structure
 
+B. COMMUNICATION PREFERENCES — how the user prefers information communicated TO them:
+   preferred response length, explanation depth, jargon tolerance, simplicity vs detail,
+   bluntness tolerance, context preference, instruction style, follow-up questions,
+   decision-making style, agent profanity tolerance
+
+For EVERY trait, assign a confidence score (0.0-1.0) based on how much evidence supports it.
+Only assign confidence >= 0.6 if the pattern appears across multiple sessions and messages.
+Low-confidence traits (below 0.6) should be noted but NOT promoted to runtime.
+
+Set profile maturity:
+- "observing" if < 100 messages
+- "early" if 100-499 messages
+- "developing" if 500-1999 messages
+- "stable" if 2000+ messages
+
+MESSAGES:
 {analysis_input}
 
-Based on these messages, generate a style profile in YAML format with these sections:
+Generate the profile in YAML format with these top-level sections:
+- meta (profile_version: "0.3.0", schema_version: "0.3.0", timestamps, hashes)
+- evidence (messages_analyzed, text/voice counts, sessions, date range)
+- maturity
+- statistics (reference the computed stats)
+- communication_style (with confidence per trait)
+- communication_preferences (with confidence per trait)
+- positive_signals (examples of responses the user liked)
+- negative_signals (examples of responses the user corrected/rejected)
+- runtime_safe (which traits are safe for normal mode vs write-as-user mode)
+- examples (typical messages)
+- history (version tracking)
 
-vocabulary:
-  favorite_words: [list of 10-20 words they use frequently]
-  signature_phrases: [phrases or expressions they use repeatedly, 3-10 items]
-  words_never_used: [words that are common in AI/formal writing but this person NEVER uses — at least 10]
-  descriptive_style: [one sentence describing how they describe things]
+Use "avoid_words" instead of "words_never_used" — a limited sample cannot prove
+a word is never used, only that it's unlikely.
 
-sentence_structure:
-  average_length: [short/medium/long — with word count estimate]
-  fragments: [do they use sentence fragments? how often? for what purpose?]
-  run_ons: [do they use run-on sentences? how?]
-  questions: [do they ask questions? rhetorical? direct? how often?]
-
-swearing:
-  frequency: [none/rare/moderate/high/very high]
-  common: [list of swear words they actually use]
-  context: [when and why they swear — emphasis, frustration, casual, etc.]
-  placement: [where in sentences — beginning, middle, end, standalone]
-
-tone:
-  default: [their default emotional tone — casual, serious, energetic, laid-back, etc.]
-  humor: [their humor style — dry, sarcastic, self-deprecating, enthusiastic, none]
-  formality: [their formality level — very low/low/medium/high/very high]
-  warmth: [their warmth level — cold/neutral/warm/very warm]
-
-voice_patterns:
-  filler_words: [filler words from voice transcripts — like, you know, basically, etc.]
-  sentence_starts: [common ways they start sentences/thoughts]
-  rhythm: [their speech rhythm — fast-paced, measured, stream-of-consciousness, etc.]
-  pauses: [how they handle pauses — brief, long, thinking out loud]
-  length: [voice message length compared to text — longer, shorter, similar]
-
-punctuation:
-  style: [minimal/moderate/heavy]
-  exclamation: [rare/occasional/frequent]
-  ellipsis: [do they use ... ? how?]
-  caps: [do they use caps for emphasis? how often?]
-
-message_structure:
-  starts: [how they typically start messages]
-  ends: [how they typically end messages — sign-offs, abrupt, trailing off]
-  transitions: [how they move between ideas/topics]
-  length: [typical message length — one-liners, short, medium, long, varies]
-
-communication_habits:
-  directness: [how direct are they? very direct/beats around bush/somewhere in between]
-  detail_level: [do they give lots of detail or keep it brief?]
-  opinion_giving: [do they state opinions freely? hedge? ask before opining?]
-  question_asking: [do they ask lots of questions? rhetorical or genuine?]
-
-Be SPECIFIC. Use actual examples from their messages to justify your analysis.
-If they never swear, say frequency: none. If they use lots of "yeah" and "basically",
-list those. The profile should be so detailed that someone could read it and
-accurately impersonate this person in writing.
-
-Output ONLY the YAML, no other commentary. Start with the YAML and end with it.
-"""
-    return prompt
-
-
-def write_profile_yaml(profile_data: str, output_path: Path):
-    """Write the profile YAML, creating directories if needed."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w") as f:
-        f.write(profile_data)
-    print(f"Profile written to: {output_path}")
+Output ONLY the YAML. No commentary."""
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Analyze messages and generate Imprint style profile")
-    parser.add_argument("--max-messages", type=int, default=300, help="Max messages to include in analysis")
-    parser.add_argument("--char-budget", type=int, default=80000, help="Max characters for analysis input")
-    parser.add_argument("--output", type=str, default=str(DEFAULT_OUTPUT), help="Output path for profile")
+    parser = argparse.ArgumentParser(description="Analyze messages and generate v0.3 style profile")
+    parser.add_argument("--max-messages", type=int, default=300, help="Max messages to include")
+    parser.add_argument("--char-budget", type=int, default=80000, help="Max chars for analysis input")
+    parser.add_argument("--output", type=str, default=str(DEFAULT_OUTPUT), help="Output path")
     args = parser.parse_args()
     
     text_messages, voice_messages = load_cached_messages()
@@ -247,35 +224,52 @@ def main():
         print("No cached messages found. Run extract_style.py first.")
         return
     
-    print(f"Loaded {len(text_messages):,} text messages and {len(voice_messages):,} voice transcripts")
+    # Filter to natural messages for counting
+    text_natural = filter_natural_messages(text_messages)
+    voice_natural = filter_natural_messages(voice_messages)
     
-    # Load existing profile if present
-    existing_profile = load_existing_profile()
-    if existing_profile:
+    print(f"Loaded {len(text_messages):,} text ({len(text_natural):,} natural) + "
+          f"{len(voice_messages):,} voice ({len(voice_natural):,} natural)")
+    
+    # Load computed stats
+    stats = load_computed_stats()
+    if stats:
+        print("Computed statistics found — will include in analysis")
+    else:
+        print("Warning: No computed stats. Run compute_stats.py first for best results.")
+    
+    # Load existing profile
+    existing = load_existing_profile()
+    if existing:
         print("Existing profile found — will update")
     
     # Prepare analysis input
-    analysis_input = prepare_analysis_input(text_messages, voice_messages, args.max_messages, args.char_budget)
+    analysis_input = prepare_analysis_input(text_messages, voice_messages,
+                                             args.max_messages, args.char_budget)
     
-    # Build the analysis prompt
-    prompt = build_analysis_prompt(analysis_input, existing_profile)
+    # Build prompt
+    prompt = build_analysis_prompt(analysis_input, stats, existing)
     
-    # Save the prompt for the agent to process
+    # Save prompt
     prompt_path = CACHE_DIR / "analysis_prompt.txt"
     with open(prompt_path, "w") as f:
         f.write(prompt)
     
     print(f"\nAnalysis prompt saved to: {prompt_path}")
     print(f"Prompt length: {len(prompt):,} characters")
-    print(f"\nThe agent should now process this prompt and write the profile to: {args.output}")
-    print(f"\nTo run analysis, the agent reads {prompt_path} and writes the result to {args.output}")
+    print(f"\nThis is an AGENT-ASSISTED step:")
+    print(f"1. The agent reads {prompt_path}")
+    print(f"2. The agent processes it and writes the profile to {args.output}")
+    print(f"3. Then run compile_runtime_profile.py to generate runtime instructions")
     
-    # Also print a summary of message stats
-    total_content = " ".join(m["content"] for m in text_messages[:100])
-    avg_len = len(total_content) / max(len(text_messages[:100]), 1)
-    print(f"\nMessage stats:")
-    print(f"  Average message length (first 100): {avg_len:.0f} chars")
-    print(f"  Date range: {text_messages[0].get('date', '?')} to {text_messages[-1].get('date', '?')}")
+    # Stats summary
+    if text_natural:
+        avg_len = sum(len(m["content"]) for m in text_natural[:100]) / min(len(text_natural[:100]), 1)
+        print(f"\nNatural message stats:")
+        print(f"  Text: {len(text_natural):,} messages")
+        print(f"  Voice: {len(voice_natural):,} transcripts")
+        if text_natural:
+            print(f"  Date range: {text_natural[0].get('date', '?')} to {text_natural[-1].get('date', '?')}")
 
 
 if __name__ == "__main__":
