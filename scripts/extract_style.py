@@ -17,6 +17,7 @@ Options:
 import sqlite3
 import json
 import os
+import re
 import argparse
 from pathlib import Path
 from datetime import datetime
@@ -38,6 +39,116 @@ SKIP_PATTERNS = [
     "[CONVERSATION",
     "[CONTEXT",
 ]
+
+# Cron/system message patterns — these are stored under user role but not from the user
+SYSTEM_PATTERNS = [
+    "[SILENT]",
+    "## Script Output",
+    "## Output from job",
+    "Run /home/",
+    "[IMPORTANT: You are running as a scheduled cron job",
+    "[ASYNC DELEGATION BATCH COMPLETE",
+    "[CONTEXT COMPACTION",
+    "[System note:",
+    "pre-run script",
+    "pending_response.json",
+    "health_check.py",
+    "health_alert.txt",
+    "You are a read-only",
+    "You are Herman",
+    "You are the Nightly Surprise Builder",
+    "You are the Pain Point Scanner",
+    "You are running as a scheduled cron job",
+    "## Output from job",
+    "Nightly Surprise Builder",
+    "DELIVERY: Your final response",
+]
+
+# Agent command patterns
+COMMAND_PATTERNS = [
+    "load brain",
+    "/new",
+    "/imprint",
+    "begin next session",
+]
+
+# Pasted content indicators
+PASTED_PATTERNS = [
+    "```",  # Code blocks
+    "{\"",  # JSON
+    "model:\n  default:",
+    "[boot]",
+    "systemd=true",
+]
+
+# Programming keywords that signal code content
+PROGRAMMING_KEYWORDS = {
+    "def ", "import ", "from ", "class ", "return ", "if __name__",
+    "function ", "var ", "let ", "const ", "console.log", "console.error",
+    "print(", "sys.exit", "os.path", "self.", "public ", "private ",
+    "null", "undefined", "void ", "async ", "await ", "lambda ",
+    "try:", "except:", "finally:", "raise ", "throw ", "catch ",
+    "#include", "#define", "struct ", "typedef ",
+    "git clone", "git push", "git commit", "npm install", "pip install",
+    "sudo apt", "docker run", "docker build", "kubectl",
+    "chmod +x", "mkdir -p", "systemctl ",
+}
+
+# Symbols that indicate code rather than natural language
+CODE_SYMBOLS = set("{}[]();<>=")
+
+# Stack trace indicators
+STACK_TRACE_PATTERNS = [
+    "Traceback (most recent call last)",
+    "at java.lang",
+    "at com.",
+    "at org.",
+    "at sun.",
+    "Exception in thread",
+    "Caused by:",
+    "  File \"",
+    "    line ",
+    "Error: ",
+    "error:",
+    "SyntaxError:",
+    "TypeError:",
+    "ValueError:",
+    "AttributeError:",
+    "ImportError:",
+    "ModuleNotFoundError:",
+]
+
+# Shell command indicators
+SHELL_PATTERNS = [
+    "grabb@", "jaybo@", "root@",  # Shell prompts
+    "PS C:\\",
+    "sudo ",
+    "chmod ",
+    "chown ",
+    "wget ",
+    "curl -",
+    "apt list",
+    "dpkg ",
+    "systemctl ",
+    "/usr/bin/",
+    "/usr/local/",
+    "export ",
+    "echo $",
+    "grep -",
+    "find . -",
+    "tar -",
+    "nohup ",
+]
+
+# Common English words for ratio calculation
+COMMON_ENGLISH_WORDS = frozenset(
+    "the and for that this with not you are was but have they from "
+    "which one would all will there can their what about if your "
+    "yeah ok so just right now think good basically look thing stuff "
+    "mate gonna yes no can what do don is it was get got going "
+    "like know mean want need see say tell ask did does been being"
+    .split()
+)
 
 # Voice message indicators (how Hermes marks transcribed voice messages)
 VOICE_INDICATORS = [
@@ -76,6 +187,11 @@ def is_real_user_message(content: str) -> bool:
         if pattern in content:
             return False
     
+    # Skip cron/system messages stored under user role
+    for pattern in SYSTEM_PATTERNS:
+        if pattern in content:
+            return False
+    
     # Skip pure URL messages (no style signal)
     stripped = content.strip()
     if stripped.startswith("http") and len(stripped) < 200:
@@ -86,6 +202,189 @@ def is_real_user_message(content: str) -> bool:
         return False
     
     return True
+
+
+def detect_code_heavy(content: str) -> bool:
+    """
+    Detect whether content is code-heavy pasted content that should not
+    be treated as natural user language.
+
+    Uses multiple signals:
+    - Programming keyword density
+    - Code symbol ratio (braces, parens, semicolons, indentation)
+    - Stack trace patterns
+    - Shell command patterns
+    - JSON-like structure
+    - Import/function declarations
+    - Identifier density vs natural language
+
+    Does NOT filter messages that merely discuss code in natural language.
+    Only flags messages that are predominantly code rather than prose.
+    """
+    lower = content.lower()
+    total_len = len(content)
+    if total_len < 50:
+        return False  # Too short to be code-heavy pasted content
+
+    # Quick checks: explicit patterns
+    for pattern in STACK_TRACE_PATTERNS:
+        if pattern in content or pattern.lower() in lower:
+            return True
+
+    for pattern in SHELL_PATTERNS:
+        if pattern in content or pattern.lower() in lower:
+            # Only flag if the message is mostly shell commands, not just mentioning one
+            if total_len < 500:
+                return True
+
+    # Code fence check (triple backtick)
+    if content.count("```") >= 2:
+        return True
+
+    # Count programming keywords
+    kw_count = sum(1 for kw in PROGRAMMING_KEYWORDS if kw in content or kw.lower() in lower)
+
+    # Count code symbols
+    symbol_count = sum(1 for c in content if c in CODE_SYMBOLS)
+    symbol_ratio = symbol_count / total_len
+
+    # Tokenize words and check English ratio
+    words = re.findall(r"\b[a-z']+\b", lower)
+    total_words = len(words)
+    if total_words == 0:
+        return symbol_ratio > 0.05  # All symbols, no words
+
+    english_word_count = sum(1 for w in words if w in COMMON_ENGLISH_WORDS)
+    english_ratio = english_word_count / total_words
+
+    # Check for semicolons at end of lines (code pattern)
+    semicolon_lines = sum(1 for line in content.split("\n") if line.rstrip().endswith(";"))
+    total_lines = content.count("\n") + 1
+    semicolon_ratio = semicolon_lines / total_lines if total_lines > 0 else 0
+
+    # Check for indentation patterns (4+ spaces or tabs at start of lines)
+    indented_lines = sum(1 for line in content.split("\n") if line.startswith(("    ", "\t")))
+    indent_ratio = indented_lines / total_lines if total_lines > 0 else 0
+
+    # JSON-like: starts with { or [ and has key-value pairs
+    stripped = content.strip()
+    if (stripped.startswith("{") or stripped.startswith("[")) and ": " in content:
+        if symbol_ratio > 0.03:
+            return True
+
+    # Decision logic:
+    # 1. High programming keyword count (5+) + low English ratio → code
+    if kw_count >= 5 and english_ratio < 0.3:
+        return True
+
+    # 2. Very high symbol ratio (>8%) + low English ratio → code
+    if symbol_ratio > 0.08 and english_ratio < 0.25:
+        return True
+
+    # 3. Many semicolon-terminated lines + indentation → code
+    if semicolon_ratio > 0.3 and indent_ratio > 0.2:
+        return True
+
+    # 4. High identifier density (camelCase or snake_case words that aren't English)
+    # Count words that look like identifiers (mixed case or contain underscores, not common English)
+    identifier_words = sum(
+        1 for w in words
+        if len(w) > 3 and w not in COMMON_ENGLISH_WORDS
+        and (re.match(r"^[a-z]+[A-Z]", w) or "_" in w or w.islower() and len(w) > 8)
+    )
+    identifier_ratio = identifier_words / total_words
+    if identifier_ratio > 0.5 and english_ratio < 0.2:
+        return True
+
+    # 5. Long content (>1000 chars) with high symbol ratio and low English ratio
+    if total_len > 1000 and symbol_ratio > 0.04 and english_ratio < 0.2:
+        return True
+
+    # 6. import/from/def/function at start of multiple lines
+    code_line_starts = sum(
+        1 for line in content.split("\n")
+        if any(line.strip().startswith(kw) for kw in ["import ", "from ", "def ", "class ", "function ", "const ", "var ", "let ", "public ", "private ", "if ", "for ", "while ", "try:", "except:"])
+    )
+    if code_line_starts >= 3:
+        return True
+
+    return False
+
+
+def classify_message(content: str, is_voice: bool) -> tuple[str, float]:
+    """
+    Classify a message and return (message_type, confidence).
+
+    message_type options:
+    - natural: genuine user communication
+    - command: agent commands like "Load brain"
+    - pasted_content: code blocks, JSON, configs
+    - code_heavy: unfenced code, stack traces, shell output
+    - correction: user correcting the agent
+    - complaint: user expressing dissatisfaction
+    - positive_feedback: user expressing satisfaction
+    - request_simplify: user asking to simplify/shorten
+    - request_detail: user asking for more detail
+    - system_generated: cron/system messages that slipped through
+    - boilerplate: repeated near-duplicate content
+    """
+    lower = content.lower().strip()
+
+    # Check for agent commands
+    for cmd in COMMAND_PATTERNS:
+        if lower.startswith(cmd) and len(content) < 50:
+            return "command", 0.1
+
+    # Check for pasted content (explicit patterns like code fences, JSON)
+    for pattern in PASTED_PATTERNS:
+        if pattern in content:
+            return "pasted_content", 0.1
+
+    # Check for code-heavy content (unfenced code, stack traces, shell output)
+    if detect_code_heavy(content):
+        return "code_heavy", 0.05
+
+    # Check for correction patterns
+    if re.search(r"\b(no|don't|stop|wrong|not that|actually no|that's not)\b", lower):
+        if len(content) < 100:
+            return "correction", 0.7
+
+    # Check for complaint
+    if re.search(r"\b(useless|waste|stupid|hate|terrible|awful|failing|annoying|frustrating|pointless)\b", lower):
+        return "complaint", 0.5
+
+    # Check for simplify requests
+    if re.search(r"\b(simpler|shorter|too long|brief|concise|just say|cut it down|less detail|too much)\b", lower):
+        return "request_simplify", 0.6
+
+    # Check for detail requests
+    if re.search(r"\b(more detail|in depth|in-depth|deeper|elaborate|expand|explain more|go deeper|more context)\b", lower):
+        return "request_detail", 0.6
+
+    # Check for positive feedback
+    if re.search(r"\b(love|perfect|great job|nice|excellent|awesome|well done|spot on|nailed it)\b", lower):
+        if len(content) < 80:
+            return "positive_feedback", 0.5
+
+    # Check for system messages that slipped through
+    for pattern in SYSTEM_PATTERNS:
+        if pattern in content:
+            return "system_generated", 0.0
+
+    # If it's very long (>2000 chars), likely pasted content
+    if len(content) > 2000:
+        return "pasted_content", 0.2
+
+    # If it's very short and all caps (emotional outburst)
+    if len(content) < 30 and content.isupper() and not is_voice:
+        return "boilerplate", 0.1
+
+    # Default: natural user message
+    confidence = 0.9
+    if is_voice:
+        confidence = 0.95
+
+    return "natural", confidence
 
 
 def is_voice_message(content: str) -> bool:
@@ -128,8 +427,6 @@ def extract_messages(db_path: Path, limit: int = DEFAULT_LIMIT) -> dict:
     text_messages = []
     voice_messages = []
     skipped = 0
-    
-    import re
 
     for row in all_rows:
         msg_id, session_id, content, timestamp = row
@@ -159,7 +456,7 @@ def extract_messages(db_path: Path, limit: int = DEFAULT_LIMIT) -> dict:
                 cleaned = re.sub(r'\s*\]$', '', cleaned)
                 cleaned = cleaned.strip()
         else:
-            # Regular text message — clean sender prefixes like [Jay Boss]
+            # Regular text message — clean sender prefixes like [sender name]
             cleaned = raw
             cleaned = re.sub(r'^\[.+?\]\s*', '', cleaned)
             cleaned = re.sub(r'\s*\[.+?\]$', '', cleaned)
@@ -169,12 +466,18 @@ def extract_messages(db_path: Path, limit: int = DEFAULT_LIMIT) -> dict:
             skipped += 1
             continue
         
+        # Classify the message
+        msg_type, confidence = classify_message(cleaned, is_voice)
+        
         msg_data = {
             "id": msg_id,
             "session_id": session_id,
             "content": cleaned,
             "timestamp": timestamp,
             "date": datetime.fromtimestamp(timestamp).isoformat() if timestamp else None,
+            "source": "voice" if is_voice else "text",
+            "message_type": msg_type,
+            "confidence": confidence,
         }
         
         if is_voice:
