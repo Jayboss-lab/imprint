@@ -1,6 +1,10 @@
 # Personal data — never commit
-~/.hermes/data/imprint/
 message_cache/
 test_outputs/
+blind_tests/
 *.json
 !style_profile_example.yaml
+
+# Python
+__pycache__/
+*.pyc
