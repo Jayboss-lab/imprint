@@ -22,6 +22,10 @@ import hashlib
 from pathlib import Path
 from datetime import datetime
 
+
+def compute_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
 HERMES_HOME = Path.home() / ".hermes"
 DATA_DIR = HERMES_HOME / "data" / "imprint"
 DEFAULT_PROFILE = DATA_DIR / "style_profile.yaml"
@@ -62,26 +66,55 @@ def load_runtime_block() -> str:
 
 
 def cmd_generate(args):
-    """Generate the model-generation prompt."""
+    """Generate TWO separate model-generation prompts for isolated arms."""
     prompts = DEFAULT_PROMPTS
     if args.prompts:
         with open(args.prompts) as f:
             prompts = json.load(f)
     if len(prompts) < 20:
         print(f"Warning: {len(prompts)} prompts. Minimum 20 recommended.")
-    
+
     runtime_block = load_runtime_block()
     prompts_text = "\n".join(f"{i+1}. {p}" for i, p in enumerate(prompts))
-    
-    prompt = f"""IMPRINT BLIND A/B TEST
-====================
 
-Generate responses for {len(prompts)} prompts. For EACH prompt, write TWO responses:
+    from datetime import datetime, timezone
+    import hashlib
+    ts = datetime.now(timezone.utc).isoformat()
+    rt_hash = compute_hash(runtime_block) if runtime_block else ""
+    profile_version = ""
+    try:
+        import yaml
+        profile_path = Path.home() / ".hermes" / "data" / "imprint" / "style_profile.yaml"
+        if profile_path.exists():
+            with open(profile_path) as f:
+                pd = yaml.safe_load(f) or {}
+            profile_version = pd.get("meta", {}).get("profile_version", "")
+    except Exception:
+        pass
 
-- RESPONSE 1 (BASELINE): Standard AI assistant voice. Clear, helpful, slightly formal.
-- RESPONSE 2 (IMPRINT): Apply the Imprint runtime instructions below. Adapt tone,
-  length, format, directness. Do NOT force catchphrases, introduce typos, or use
-  excessive profanity. Adapt, don't mimic vocabulary.
+    BLIND_DIR.mkdir(parents=True, exist_ok=True)
+    run_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    # BASELINE arm — no Imprint runtime, fresh context
+    baseline_prompt = f"""You are an AI assistant. Respond to the following {len(prompts)} prompts naturally and helpfully.
+
+PROMPTS:
+{prompts_text}
+
+For each prompt, output in this exact format:
+
+=== PROMPT N ===
+<prompt text>
+--- RESPONSE ---
+<your response>
+=== END ===
+
+Generate all {len(prompts)} responses now."""
+
+    baseline_meta = {"arm": "baseline", "timestamp": ts, "runtime_hash": "", "profile_version": "", "prompts": len(prompts)}
+
+    # IMPRINT arm — Imprint runtime loaded, fresh context
+    imprint_prompt = f"""You are an AI assistant. You have been given communication style instructions below. Follow them naturally — adapt tone, length, directness. Do NOT force catchphrases or introduce typos.
 
 IMPRINT RUNTIME INSTRUCTIONS:
 {runtime_block}
@@ -93,100 +126,159 @@ For each prompt, output in this exact format:
 
 === PROMPT N ===
 <prompt text>
---- RESPONSE 1 (BASELINE) ---
-<baseline response>
---- RESPONSE 2 (IMPRINT) ---
-<imprint response>
+--- RESPONSE ---
+<your response>
 === END ===
 
-Generate all {len(prompts)} pairs now."""
-    
-    BLIND_DIR.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = BLIND_DIR / f"generate_{ts}.txt"
-    with open(path, "w") as f:
-        f.write(prompt)
-    print(f"Generation prompt saved to: {path}")
-    print(f"Prompts: {len(prompts)}")
-    print(f"\nNext: process this with the agent, then run 'prepare' on the output.")
+Generate all {len(prompts)} responses now."""
+
+    imprint_meta = {"arm": "imprint", "timestamp": ts, "runtime_hash": rt_hash, "profile_version": profile_version, "prompts": len(prompts)}
+
+    base_path = BLIND_DIR / f"generate_baseline_{run_ts}.txt"
+    imprint_path = BLIND_DIR / f"generate_imprint_{run_ts}.txt"
+    base_meta_path = BLIND_DIR / f"generate_baseline_{run_ts}_meta.json"
+    imprint_meta_path = BLIND_DIR / f"generate_imprint_{run_ts}_meta.json"
+
+    with open(base_path, "w") as f:
+        f.write(baseline_prompt)
+    with open(imprint_path, "w") as f:
+        f.write(imprint_prompt)
+    with open(base_meta_path, "w") as f:
+        json.dump(baseline_meta, f, indent=2)
+    with open(imprint_meta_path, "w") as f:
+        json.dump(imprint_meta, f, indent=2)
+
+    print(f"Baseline generation prompt: {base_path}")
+    print(f"Imprint generation prompt: {imprint_path}")
+    print(f"Prompts: {len(prompts)} in each arm (isolated)")
+    print(f"\nNext: process BOTH prompts with the agent independently, then run 'prepare' with both output files.")
 
 
 def parse_generated_file(filepath: str) -> list[dict]:
-    """Parse a generated response-pair file into structured data."""
+    """Parse a generated response file into structured data (single-arm format)."""
     with open(filepath) as f:
         content = f.read()
     
     pairs = []
-    # Split on === PROMPT N === markers
     blocks = content.split("=== PROMPT ")
     
-    for block in blocks[1:]:  # Skip preamble
+    for block in blocks[1:]:
         if "=== END ===" not in block:
             continue
-        
-        # Extract prompt number and text
         lines = block.split("\n", 1)
         if not lines:
             continue
-        num_text = lines[0].strip()
         rest = lines[1] if len(lines) > 1 else ""
-        
-        # Remove the === END ===
         rest = rest.replace("=== END ===", "").strip()
         
-        # Split on response markers
-        parts = rest.split("--- RESPONSE 1 (BASELINE) ---")
+        parts = rest.split("--- RESPONSE ---")
         if len(parts) < 2:
+            # Try old format with (BASELINE)/(IMPRINT) labels
+            parts2 = rest.split("--- RESPONSE 1 (BASELINE) ---")
+            if len(parts2) >= 2:
+                prompt_text = parts2[0].strip()
+                remaining = parts2[1]
+                parts3 = remaining.split("--- RESPONSE 2 (IMPRINT) ---")
+                if len(parts3) >= 2:
+                    pairs.append({"prompt": prompt_text, "baseline": parts3[0].strip(), "imprint": parts3[1].strip()})
+                continue
             continue
         prompt_text = parts[0].strip()
-        remaining = parts[1]
-        
-        parts2 = remaining.split("--- RESPONSE 2 (IMPRINT) ---")
-        if len(parts2) < 2:
-            continue
-        baseline = parts2[0].strip()
-        imprint = parts2[1].strip()
-        
-        pairs.append({
-            "prompt": prompt_text,
-            "baseline": baseline,
-            "imprint": imprint,
-        })
+        response = parts[1].strip()
+        pairs.append({"prompt": prompt_text, "response": response})
     
     return pairs
 
 
 def cmd_prepare(args):
-    """Parse generated file, randomise A/B, save sheet and key separately."""
-    pairs = parse_generated_file(args.generated_file)
-    if not pairs:
-        print("Error: No valid response pairs found in file.")
+    """Parse two isolated generated files, validate, randomise A/B, save sheet and key separately."""
+    # Parse both files
+    baseline_pairs = parse_generated_file(args.baseline_file)
+    imprint_pairs = parse_generated_file(args.imprint_file)
+
+    if not baseline_pairs:
+        print("Error: No valid responses found in baseline file.")
         return
-    
-    # Validate all prompts have both responses
-    for i, p in enumerate(pairs):
-        if not p["baseline"] or not p["imprint"]:
-            print(f"Error: Prompt {i+1} missing baseline or imprint response.")
+    if not imprint_pairs:
+        print("Error: No valid responses found in imprint file.")
+        return
+
+    # VALIDATION: check baseline doesn't contain Imprint markers
+    with open(args.baseline_file) as f:
+        base_content = f.read()
+    if "IMPRINT" in base_content or "IMPRINT:RUNTIME" in base_content:
+        print("Error: Baseline file contains IMPRINT markers — contamination detected.")
+        return
+
+    # VALIDATION: prompt counts must match
+    if len(baseline_pairs) != len(imprint_pairs):
+        print(f"Error: Prompt count mismatch — baseline has {len(baseline_pairs)}, imprint has {len(imprint_pairs)}.")
+        return
+
+    # VALIDATION: each prompt must have a response
+    for i, p in enumerate(baseline_pairs):
+        if not p.get("response"):
+            print(f"Error: Baseline prompt {i+1} has no response.")
             return
-    
+    for i, p in enumerate(imprint_pairs):
+        if not p.get("response"):
+            print(f"Error: Imprint prompt {i+1} has no response.")
+            return
+
+    # VALIDATION: duplicate responses
+    base_responses = [p["response"] for p in baseline_pairs]
+    if len(set(base_responses)) != len(base_responses):
+        print("Error: Duplicate responses detected in baseline file.")
+        return
+    imp_responses = [p["response"] for p in imprint_pairs]
+    if len(set(imp_responses)) != len(imp_responses):
+        print("Error: Duplicate responses detected in imprint file.")
+        return
+
+    # PROMPT TEXTS must match
+    for i in range(len(baseline_pairs)):
+        if baseline_pairs[i]["prompt"] != imprint_pairs[i]["prompt"]:
+            print(f"Error: Prompt {i+1} text mismatch between arms.")
+            return
+
+    # Load metadata
+    base_meta_path = Path(args.baseline_file).with_suffix("").as_posix() + "_meta.json"
+    imp_meta_path = Path(args.imprint_file).with_suffix("").as_posix() + "_meta.json"
+    base_meta = {}
+    imp_meta = {}
+    try:
+        with open(base_meta_path) as f:
+            base_meta = json.load(f)
+    except FileNotFoundError:
+        pass
+    try:
+        with open(imp_meta_path) as f:
+            imp_meta = json.load(f)
+    except FileNotFoundError:
+        pass
+
     # Randomise A/B
     if args.seed is not None:
         random.seed(args.seed)
-    
+
     sheet = {"timestamp": datetime.now().isoformat(), "prompts": []}
     key = {"timestamp": datetime.now().isoformat(), "prompts": []}
-    
-    for i, pair in enumerate(pairs):
+
+    for i in range(len(baseline_pairs)):
+        baseline_resp = baseline_pairs[i]["response"]
+        imprint_resp = imprint_pairs[i]["response"]
+        prompt_text = baseline_pairs[i]["prompt"]
+
         if random.random() < 0.5:
-            a, b = pair["baseline"], pair["imprint"]
+            a, b = baseline_resp, imprint_resp
             a_is_baseline = True
         else:
-            a, b = pair["imprint"], pair["baseline"]
+            a, b = imprint_resp, baseline_resp
             a_is_baseline = False
-        
+
         sheet["prompts"].append({
             "index": i + 1,
-            "prompt": pair["prompt"],
+            "prompt": prompt_text,
             "response_a": a,
             "response_b": b,
             "user_choice": None,
@@ -196,20 +288,23 @@ def cmd_prepare(args):
             "index": i + 1,
             "a_is_baseline": a_is_baseline,
         })
-    
+
     BLIND_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     sheet_path = BLIND_DIR / f"blind_sheet_{ts}.json"
     key_path = BLIND_DIR / f"answer_key_{ts}.json"
-    
+
     with open(sheet_path, "w") as f:
         json.dump(sheet, f, indent=2)
     with open(key_path, "w") as f:
         json.dump(key, f, indent=2)
-    
-    print(f"Prepared {len(pairs)} prompt pairs.")
+
+    print(f"Validated {len(baseline_pairs)} isolated prompt pairs.")
     print(f"User sheet (no answer key): {sheet_path}")
     print(f"Answer key (private): {key_path}")
+    if base_meta or imp_meta:
+        print(f"Baseline metadata: {base_meta}")
+        print(f"Imprint metadata: {imp_meta}")
     print(f"\nGive the user sheet to Jay. Never show the answer key.")
     print(f"After Jay rates, run 'results' with both files.")
 
@@ -380,8 +475,9 @@ def main():
     gen = sub.add_parser("generate", help="Create the model-generation prompt")
     gen.add_argument("--prompts", type=str, default=None)
     
-    prep = sub.add_parser("prepare", help="Parse generated pairs, randomise, save sheet+key")
-    prep.add_argument("generated_file", type=str)
+    prep = sub.add_parser("prepare", help="Parse two generated files, validate, randomise, save sheet+key")
+    prep.add_argument("baseline_file", type=str, help="Generated baseline responses file")
+    prep.add_argument("imprint_file", type=str, help="Generated imprint responses file")
     prep.add_argument("--seed", type=int, default=None, help="Optional seed for reproducibility (tests only)")
     
     rec = sub.add_parser("record", help="Accept user ratings")

@@ -14,6 +14,7 @@ Also implements:
     python3 imprint_status.py refresh    — trigger extraction + analysis
 """
 
+import sys
 import json
 import hashlib
 import argparse
@@ -78,109 +79,151 @@ def compute_hash(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()[:12]
 
 
-def report_status():
-    """Full status report."""
+def report_status() -> int:
+    """
+    Full status report with INDEPENDENT hash verification.
+    Returns 0 if all integrity checks pass, 1 if any fail.
+    """
+    import re as _re
+    import sys
+    from compile_runtime_profile import canonical_profile_hash, START_MARKER, END_MARKER
+
     print("IMPRINT STATUS")
     print("=" * 50)
-    
-    # Profile existence
+
+    errors = []
+    warnings = []
+
     profile = load_profile()
-    if profile:
-        print(f"Profile exists: YES")
-        meta = profile.get("meta", {}) if isinstance(profile, dict) else {}
-        ev = profile.get("evidence", {}) if isinstance(profile, dict) else {}
-        
-        print(f"  Version: {meta.get('profile_version', '?')}")
-        print(f"  Schema: {meta.get('schema_version', '?')}")
-        print(f"  Maturity: {profile.get('maturity', 'unknown') if isinstance(profile, dict) else '?'}")
-        print(f"  Created: {meta.get('created', '?')}")
-        print(f"  Last updated: {meta.get('last_updated', '?')}")
-        print(f"  Last compiled: {meta.get('last_compiled', 'never')}")
-        
-        # Evidence
-        print(f"\nEvidence:")
-        print(f"  Messages analyzed: {ev.get('messages_analyzed', 0):,}")
-        print(f"  Text messages: {ev.get('text_messages', 0):,}")
-        print(f"  Voice transcripts: {ev.get('voice_transcripts', 0):,}")
-        print(f"  Sessions covered: {ev.get('sessions_covered', 0)}")
-        dr = ev.get("date_range", {})
-        print(f"  Date range: {dr.get('start', '?')} to {dr.get('end', '?')}")
-        print(f"  Last extraction: {ev.get('last_extraction', 'never')}")
-        
-        # Hash comparison
-        source_hash = meta.get("source_hash", "")
-        compiled_hash = meta.get("compiled_hash", "")
-        print(f"\nHashes:")
-        print(f"  Source hash: {source_hash or 'none'}")
-        print(f"  Compiled hash: {compiled_hash or 'none'}")
-        
-        # Runtime check
-        if RUNTIME_PATH.exists():
-            runtime_content = RUNTIME_PATH.read_text()
-            runtime_hash = compute_hash(runtime_content)
-            print(f"  Runtime file hash: {runtime_hash}")
-            if compiled_hash and runtime_hash != compiled_hash:
-                print(f"  ⚠ Runtime is STALE — does not match compiled hash")
-            else:
-                print(f"  ✓ Runtime matches compiled hash")
-        else:
-            print(f"  ⚠ No compiled runtime file found")
-    else:
+    if not profile or not isinstance(profile, dict):
         print("Profile exists: NO")
-        print("  Run extract_style.py + compute_stats.py + analyze_style.py to create one")
-    
-    # Config
-    config = load_yaml_config(CONFIG_PATH)
-    print(f"\nConfig:")
-    if config:
-        sot = config.get("source_of_truth_path", "")
-        print(f"  Source of truth: {sot or '(not set)'}")
-        print(f"  Confidence threshold: {config.get('runtime_confidence_threshold', 0.6)}")
+        return 1
+
+    meta = profile.get("meta", {})
+    ev = profile.get("evidence", {})
+    print(f"Profile exists: YES")
+    print(f"  Version: {meta.get('profile_version', '?')}")
+    print(f"  Maturity: {profile.get('maturity', '?')}")
+    print(f"  Last compiled: {meta.get('last_compiled', 'never')}")
+    print(f"\nEvidence:")
+    print(f"  Messages: {ev.get('messages_analyzed', 0):,}")
+    print(f"  Text: {ev.get('text_messages', 0):,}  Voice: {ev.get('voice_transcripts', 0):,}")
+    dr = ev.get("date_range", {})
+    print(f"  Date range: {dr.get('start', '?')} to {dr.get('end', '?')}")
+
+    # === INDEPENDENT HASH VERIFICATION ===
+    print(f"\n{'=' * 50}")
+    print("HASH VERIFICATION (independently computed)")
+    print("=" * 50)
+
+    # 1. Recorded source hash
+    recorded_source = meta.get("source_hash", "")
+    print(f"1. Recorded source hash:    {recorded_source or '(missing)'}")
+    if not recorded_source:
+        errors.append("No source_hash in profile metadata")
+
+    # 2. Current canonical hash (recomputed now)
+    current_canonical = canonical_profile_hash(PROFILE_PATH) if PROFILE_PATH.exists() else ""
+    print(f"2. Current canonical hash:  {current_canonical or '(cannot compute)'}")
+
+    # 3. Profile changed?
+    if recorded_source and current_canonical:
+        if recorded_source == current_canonical:
+            print(f"   ✓ Profile unchanged since compilation")
+        else:
+            print(f"   ⚠ Profile CHANGED since compilation")
+            warnings.append("Profile changed since last compilation")
+
+    # 4. Recorded runtime hash
+    recorded_runtime = meta.get("compiled_hash", "")
+    print(f"3. Recorded runtime hash:   {recorded_runtime or '(missing)'}")
+    if not recorded_runtime:
+        errors.append("No compiled_hash in profile metadata")
+
+    # 5. Actual runtime file hash
+    actual_runtime = ""
+    if RUNTIME_PATH.exists():
+        actual_runtime = compute_hash(RUNTIME_PATH.read_text())
+        print(f"4. Actual runtime file hash: {actual_runtime}")
     else:
-        print(f"  No config file found (using defaults)")
-    
-    # Stats from extraction
+        print(f"4. Actual runtime file hash: (file missing)")
+        errors.append("Runtime file not found")
+
+    # 6. Runtime file changed?
+    if recorded_runtime and actual_runtime:
+        if recorded_runtime == actual_runtime:
+            print(f"   ✓ Runtime file matches recorded hash")
+        else:
+            print(f"   ⚠ Runtime file DIFFERS from recorded hash")
+            errors.append("Runtime file altered since compilation")
+
+    # 7. Injected block hash
+    config = load_yaml_config(CONFIG_PATH) or {}
+    sot_path = config.get("source_of_truth_path", "")
+    injected_hash = ""
+    if sot_path:
+        sot = Path(sot_path)
+        if sot.exists():
+            sot_content = sot.read_text()
+            sc = sot_content.count(START_MARKER)
+            ec = sot_content.count(END_MARKER)
+            if sc == 0 and ec == 0:
+                print(f"5. Injected block hash: (no markers)")
+                errors.append("No IMPRINT markers in source-of-truth")
+            elif sc != ec:
+                print(f"5. Injected block hash: (malformed: {sc} START, {ec} END)")
+                errors.append(f"Malformed markers: {sc} START, {ec} END")
+            elif sc > 1:
+                print(f"5. Injected block hash: (duplicated markers)")
+                errors.append("Duplicated markers in source-of-truth")
+            else:
+                match = _re.search(
+                    _re.escape(START_MARKER) + r".*?" + _re.escape(END_MARKER),
+                    sot_content, _re.DOTALL
+                )
+                if match:
+                    injected_hash = compute_hash(match.group())
+                    print(f"5. Injected block hash:    {injected_hash}")
+                    if actual_runtime:
+                        if injected_hash == actual_runtime:
+                            print(f"   ✓ Injected block matches runtime file")
+                        else:
+                            print(f"   ⚠ Injected block DIFFERS from runtime file")
+                            errors.append("Injected block differs from runtime file")
+                else:
+                    errors.append("Could not extract injected block")
+        else:
+            print(f"5. Injected block hash: (SOT file missing)")
+            errors.append("Source-of-truth file not found")
+    else:
+        print(f"5. Injected block hash: (no SOT path configured)")
+        warnings.append("No source_of_truth_path in config")
+
+    # Summary
+    print(f"\n{'=' * 50}")
+    print("INTEGRITY SUMMARY")
+    print("=" * 50)
+    if not errors and not warnings:
+        print("✓ All integrity checks pass")
+    else:
+        for e in errors:
+            print(f"✗ ERROR: {e}")
+        for w in warnings:
+            print(f"⚠ WARNING: {w}")
+        if errors:
+            print(f"\nExit code: 1 (integrity checks failed)")
+
+    # Config + stats
+    print(f"\nConfig: {sot_path or '(no SOT)'}")
     ext_stats = load_json(CACHE_DIR / "extraction_stats.json")
     if ext_stats:
-        print(f"\nLast extraction:")
-        print(f"  Total scanned: {ext_stats.get('total_scanned', 0):,}")
-        print(f"  Text extracted: {ext_stats.get('text_count', 0):,}")
-        print(f"  Voice extracted: {ext_stats.get('voice_count', 0):,}")
-        print(f"  Skipped: {ext_stats.get('skipped', 0):,}")
-        print(f"  Extracted at: {ext_stats.get('extracted_at', '?')}")
-    
-    # Stats from computation
+        print(f"Last extraction: {ext_stats.get('extracted_at', '?')}  Scanned: {ext_stats.get('total_scanned', 0):,}")
     comp_stats = load_json(CACHE_DIR / "computed_stats.json")
     if comp_stats:
-        print(f"\nComputed statistics:")
-        ts = comp_stats.get("text_stats", {})
-        vs = comp_stats.get("voice_stats", {})
-        print(f"  Text avg length: {ts.get('avg_length_chars', 0)} chars")
-        print(f"  Voice avg length: {vs.get('avg_length_chars', 0)} chars")
         pref = comp_stats.get("preference_signals", {})
-        print(f"  Corrections: {pref.get('corrections', 0)}")
-        print(f"  Complaints: {pref.get('complaints', 0)}")
-        print(f"  Simplify requests: {pref.get('simplify_requests', 0)}")
-        print(f"  Positive feedback: {pref.get('positive_feedback', 0)}")
-    
-    # Errors
-    print(f"\nErrors:")
-    errors = []
-    if not profile:
-        errors.append("No profile exists")
-    if profile and isinstance(profile, dict) and profile.get("maturity") == "observing":
-        errors.append("Profile is in observing stage — not enough data for runtime")
-    if not RUNTIME_PATH.exists():
-        errors.append("No compiled runtime — run compile_runtime_profile.py")
-    config = load_yaml_config(CONFIG_PATH) or {}
-    if not config.get("source_of_truth_path"):
-        errors.append("No source_of_truth_path in config — runtime injection disabled")
-    
-    if errors:
-        for e in errors:
-            print(f"  ⚠ {e}")
-    else:
-        print(f"  None")
+        print(f"Stats: corrections={pref.get('corrections', 0)} complaints={pref.get('complaints', 0)} simplify={pref.get('simplify_requests', 0)} positive={pref.get('positive_feedback', 0)}")
+
+    return 1 if errors else 0
 
 
 def report_explain():
@@ -244,7 +287,7 @@ def main():
     args = parser.parse_args()
     
     if args.command == "status":
-        report_status()
+        sys.exit(report_status())
     elif args.command == "explain":
         report_explain()
     elif args.command == "refresh":

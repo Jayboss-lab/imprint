@@ -461,63 +461,126 @@ def test_blind_test_min_prompts():
 
 
 def test_blind_test_randomization():
-    """Blind test prepare should randomise A/B assignment."""
+    """Blind test prepare should randomise A/B assignment with isolated arms."""
     from blind_test import cmd_prepare
     import tempfile
     import json
-    
-    content = """=== PROMPT 1 ===
+
+    # Create fake generated files in the new single-arm format
+    baseline_content = """=== PROMPT 1 ===
 Test prompt one
---- RESPONSE 1 (BASELINE) ---
-Baseline response
---- RESPONSE 2 (IMPRINT) ---
-Imprint response
+--- RESPONSE ---
+Baseline response one
 === END ===
 === PROMPT 2 ===
 Test prompt two
---- RESPONSE 1 (BASELINE) ---
-Baseline 2
---- RESPONSE 2 (IMPRINT) ---
-Imprint 2
+--- RESPONSE ---
+Baseline response two
 === END ===
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-        f.write(content)
-        f.flush()
-        gen_path = f.name
-    
+    imprint_content = """=== PROMPT 1 ===
+Test prompt one
+--- RESPONSE ---
+Imprint response one
+=== END ===
+=== PROMPT 2 ===
+Test prompt two
+--- RESPONSE ---
+Imprint response two
+=== END ===
+"""
     with tempfile.TemporaryDirectory() as tmpdir:
+        base_path = Path(tmpdir) / "baseline.txt"
+        imp_path = Path(tmpdir) / "imprint.txt"
+        with open(base_path, "w") as f:
+            f.write(baseline_content)
+        with open(imp_path, "w") as f:
+            f.write(imprint_content)
+
         import blind_test
         orig_dir = blind_test.BLIND_DIR
         blind_test.BLIND_DIR = Path(tmpdir)
-        
+
         class Args:
-            generated_file = gen_path
+            baseline_file = str(base_path)
+            imprint_file = str(imp_path)
             seed = 42
         cmd_prepare(Args())
-        
+
         files = list(Path(tmpdir).glob("blind_sheet_*.json"))
         assert len(files) == 1
         with open(files[0]) as f:
             sheet = json.load(f)
-        
+
         assert len(sheet["prompts"]) == 2
         for item in sheet["prompts"]:
             assert item["response_a"]
             assert item["response_b"]
-        
+            assert "a_is_baseline" not in item  # Must not be in sheet
+
         blind_test.BLIND_DIR = orig_dir
-    
-    os.unlink(gen_path)
+
+
+def test_blind_test_prepare_separates_key():
+    """Prepare should save sheet and key separately, sheet must not contain a_is_baseline."""
+    from blind_test import cmd_prepare
+    import tempfile
+    import json
+
+    baseline_content = """=== PROMPT 1 ===
+Test prompt one
+--- RESPONSE ---
+Baseline response
+=== END ===
+"""
+    imprint_content = """=== PROMPT 1 ===
+Test prompt one
+--- RESPONSE ---
+Imprint response
+=== END ===
+"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        base_path = Path(tmpdir) / "baseline.txt"
+        imp_path = Path(tmpdir) / "imprint.txt"
+        with open(base_path, "w") as f:
+            f.write(baseline_content)
+        with open(imp_path, "w") as f:
+            f.write(imprint_content)
+
+        import blind_test
+        orig_dir = blind_test.BLIND_DIR
+        blind_test.BLIND_DIR = Path(tmpdir)
+
+        class Args:
+            baseline_file = str(base_path)
+            imprint_file = str(imp_path)
+            seed = 42
+        cmd_prepare(Args())
+
+        files = list(Path(tmpdir).glob("blind_sheet_*.json"))
+        key_files = list(Path(tmpdir).glob("answer_key_*.json"))
+        assert len(files) == 1
+        assert len(key_files) == 1
+
+        with open(files[0]) as f:
+            sheet = json.load(f)
+        with open(key_files[0]) as f:
+            key = json.load(f)
+
+        for item in sheet["prompts"]:
+            assert "a_is_baseline" not in item
+        for item in key["prompts"]:
+            assert "a_is_baseline" in item
+
+        blind_test.BLIND_DIR = orig_dir
 
 
 def test_blind_test_results_computation():
-    """Results should correctly unblind and compute preference rates."""
+    """Results should correctly unblind and compute preference rates with specific values."""
     from blind_test import cmd_results
     import tempfile
     import json
-    
-    # Create sheet and key with known answers
+
     sheet = {
         "prompts": [
             {"index": 1, "prompt": "test", "response_a": "baseline", "response_b": "imprint",
@@ -538,7 +601,7 @@ def test_blind_test_results_computation():
             {"index": 2, "a_is_baseline": False},
         ],
     }
-    
+
     with tempfile.TemporaryDirectory() as tmpdir:
         sheet_path = Path(tmpdir) / "sheet.json"
         key_path = Path(tmpdir) / "key.json"
@@ -546,109 +609,188 @@ def test_blind_test_results_computation():
             json.dump(sheet, f)
         with open(key_path, "w") as f:
             json.dump(key, f)
-        
+
         import blind_test
         orig_dir = blind_test.BLIND_DIR
         blind_test.BLIND_DIR = Path(tmpdir)
-        
+
         class Args:
             sheet_file = str(sheet_path)
             key_file = str(key_path)
         cmd_results(Args())
-        
+
+        # Verify saved results have correct values
+        results_files = list(Path(tmpdir).glob("results_*.json"))
+        assert len(results_files) == 1
+        with open(results_files[0]) as f:
+            results = json.load(f)
+
+        assert results["imprint_preferred"] == 2
+        assert results["baseline_preferred"] == 0
+        assert results["preference_rate"] == 1.0
+        assert results["naturalness_rate"] == 1.0
+        assert results["comprehension_rate"] == 1.0
+        assert results["over_imitation_rate"] == 0.0
+
         blind_test.BLIND_DIR = orig_dir
 
 
 def test_blind_test_parse_generated():
-    """Parser should extract prompt pairs from generated file format."""
+    """Parser should extract responses from single-arm generated file."""
     from blind_test import parse_generated_file
     import tempfile
-    
+
     content = """=== PROMPT 1 ===
 What do you think about the new project?
---- RESPONSE 1 (BASELINE) ---
+--- RESPONSE ---
 I'd be happy to share my thoughts.
---- RESPONSE 2 (IMPRINT) ---
-Yeah it's good. What's the timeline?
 === END ===
 === PROMPT 2 ===
 Explain the server outage.
---- RESPONSE 1 (BASELINE) ---
-The server experienced a significant outage.
---- RESPONSE 2 (IMPRINT) ---
+--- RESPONSE ---
 Server went down around 2am. Database ran out of memory.
 === END ===
 """
-    
+
     with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
         f.write(content)
         f.flush()
         path = f.name
-    
+
     pairs = parse_generated_file(path)
     os.unlink(path)
-    
+
     assert len(pairs) == 2
     assert "new project" in pairs[0]["prompt"]
     assert "server outage" in pairs[1]["prompt"]
-    assert "happy" in pairs[0]["baseline"]
-    assert "Yeah it's good" in pairs[0]["imprint"]
+    assert "happy" in pairs[0]["response"]
+    assert "Server went down" in pairs[1]["response"]
 
 
-def test_blind_test_prepare_separates_key():
-    """Prepare should save sheet and key separately, sheet must not contain a_is_baseline."""
-    from blind_test import cmd_prepare, cmd_generate
+def test_malformed_markers_byte_identical():
+    """If only START marker exists, injection must fail and file must be byte-for-byte unchanged."""
+    from compile_runtime_profile import inject_into_source_of_truth, START_MARKER, END_MARKER
     import tempfile
-    import json
-    
-    # Create a fake generated file
-    content = """=== PROMPT 1 ===
-Test prompt one
---- RESPONSE 1 (BASELINE) ---
-Baseline response
---- RESPONSE 2 (IMPRINT) ---
-Imprint response
-=== END ===
-"""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-        f.write(content)
+
+    original_content = f"Content before\n{START_MARKER}\nOld block\nContent after"
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as f:
+        f.write(original_content)
         f.flush()
-        gen_path = f.name
-    
-    # Run prepare with seed for reproducibility
-    with tempfile.TemporaryDirectory() as tmpdir:
-        import blind_test
-        orig_dir = blind_test.BLIND_DIR
-        blind_test.BLIND_DIR = Path(tmpdir)
-        
-        class Args:
-            generated_file = gen_path
-            seed = 42
-        cmd_prepare(Args())
-        
-        # Find the generated files
-        files = list(Path(tmpdir).glob("blind_sheet_*.json"))
-        key_files = list(Path(tmpdir).glob("answer_key_*.json"))
-        
-        assert len(files) == 1
-        assert len(key_files) == 1
-        
-        with open(files[0]) as f:
-            sheet = json.load(f)
-        with open(key_files[0]) as f:
-            key = json.load(f)
-        
-        # Sheet must NOT contain a_is_baseline
-        for item in sheet["prompts"]:
-            assert "a_is_baseline" not in item
-        
-        # Key must contain a_is_baseline
-        for item in key["prompts"]:
-            assert "a_is_baseline" in item
-        
-        blind_test.BLIND_DIR = orig_dir
-    
-    os.unlink(gen_path)
+        path = f.name
+
+    new_block = f"{START_MARKER}\nNew block\n{END_MARKER}"
+
+    success, error = inject_into_source_of_truth(new_block, path)
+    assert not success, "Should fail on single marker"
+    assert error is not None
+    assert "Malformed" in error or "marker" in error.lower()
+
+    # File must be byte-for-byte unchanged
+    with open(path) as f:
+        content = f.read()
+    assert content == original_content, "File was modified despite injection failure"
+
+    os.unlink(path)
+
+
+def test_backup_exact_content():
+    """Backup file must contain the exact original content before injection."""
+    from compile_runtime_profile import inject_into_source_of_truth, START_MARKER, END_MARKER
+    import tempfile
+
+    original_content = f"Content\n{START_MARKER}\nOld\n{END_MARKER}\nAfter"
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as f:
+        f.write(original_content)
+        f.flush()
+        path = f.name
+
+    new_block = f"{START_MARKER}\nNew\n{END_MARKER}"
+    success, error = inject_into_source_of_truth(new_block, path)
+    assert success, error
+
+    backup_path = path + ".bak"
+    assert Path(backup_path).exists(), "Backup file must exist"
+    with open(backup_path) as f:
+        backup_content = f.read()
+    assert backup_content == original_content, "Backup must contain exact original"
+
+    os.unlink(path)
+    os.unlink(backup_path)
+
+
+def test_feedback_db_lookup():
+    """Feedback store should resolve preceding assistant response from temp SQLite."""
+    import sqlite3
+    import tempfile
+    from feedback_store import resolve_preceding_assistant
+
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
+        db_path = f.name
+
+    conn = sqlite3.connect(db_path)
+    cur = conn.cursor()
+    cur.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL, active INTEGER DEFAULT 1)")
+
+    cur.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+                ("s1", "assistant", "Here is my response to your question.", 1000.0))
+    cur.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+                ("s1", "assistant", "An earlier response.", 500.0))
+    cur.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+                ("s1", "user", "That was really good", 1100.0))
+
+    conn.commit()
+    conn.close()
+
+    asst_id, asst_content, asst_ts, asst_hash = resolve_preceding_assistant(db_path, "s1", 1100.0)
+
+    os.unlink(db_path)
+
+    assert asst_id is not None, "Should find a preceding assistant"
+    assert asst_id == 1000 + 2 - 1 or asst_content == "Here is my response to your question."
+    assert asst_hash != "", "Hash should be computed"
+    assert len(asst_hash) == 12
+
+
+def test_canonical_hash_stability():
+    """Compiling twice should produce the same canonical source hash."""
+    from compile_runtime_profile import canonical_profile_hash
+    import yaml
+    import tempfile
+
+    # Create a test profile
+    profile = {
+        "meta": {"profile_version": "0.3.0", "source_hash": "abc", "compiled_hash": "def", "last_compiled": "2026-01-01"},
+        "maturity": "stable",
+        "communication_style": {"directness": {"level": "high", "confidence": 0.9}},
+    }
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+        yaml.dump(profile, f)
+        f.flush()
+        path = Path(f.name)
+
+    hash1 = canonical_profile_hash(Path(path))
+    hash2 = canonical_profile_hash(Path(path))
+    os.unlink(path)
+
+    assert hash1 == hash2, "Canonical hash must be deterministic"
+    assert hash1 != "", "Hash should not be empty"
+
+
+def test_prompt_budget_strict():
+    """Prompt must be within budget + max 1% tolerance."""
+    from analyze_style import build_analysis_prompt
+
+    large_stats = {"text_stats": {"message_count": 5000, "avg_length_chars": 300, "top_words": ["test"] * 100},
+                   "voice_stats": {"message_count": 500}, "preference_signals": {"corrections": 100}}
+    large_profile = {"meta": {"profile_version": "0.3.0"}, "maturity": "stable",
+                     "communication_style": {}, "communication_preferences": {}}
+    large_input = "A" * 100000
+
+    prompt = build_analysis_prompt(large_input, large_stats, large_profile, char_budget=10000)
+
+    # Max 1% tolerance for newlines/markup
+    assert len(prompt) <= 10100, f"Prompt is {len(prompt)} chars, budget=10000, max allowed=10100"
 
 
 def test_yaml_config_loading():
@@ -835,12 +977,12 @@ def run_all_tests():
         ("Blind test results computation", test_blind_test_results_computation),
         ("Blind test parse generated", test_blind_test_parse_generated),
         ("Blind test prepare separates key", test_blind_test_prepare_separates_key),
+        ("Malformed markers byte identical", test_malformed_markers_byte_identical),
+        ("Backup exact content", test_backup_exact_content),
+        ("Feedback DB lookup", test_feedback_db_lookup),
+        ("Canonical hash stability", test_canonical_hash_stability),
+        ("Prompt budget strict", test_prompt_budget_strict),
         ("YAML config loading", test_yaml_config_loading),
-        ("Preference signal filtering", test_preference_signal_filtering),
-        ("Prompt budget enforcement", test_prompt_budget_enforcement),
-        ("Malformed markers single start", test_malformed_markers_single_start),
-        ("Voice transcript extraction real", test_voice_transcript_extraction_real),
-        ("Runtime backup before injection", test_runtime_backup_before_injection),
     ]
     
     passed = 0
