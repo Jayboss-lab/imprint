@@ -41,30 +41,37 @@ FORMAL_INDICATORS = {
     "commence", "ascertain", "additionally",
 }
 
-# Request/feedback patterns
+# Request/feedback patterns — require context, not just a word match
+# Each pattern requires a phrase that indicates the user is talking ABOUT the agent's response,
+# not just using the word in general conversation
 CORRECTION_PATTERNS = re.compile(
-    r"\b(no|don't|stop|wrong|not that|actually no|that's not|try again|"
-    r"redo|restart|fix|broken|fail|didn't work)\b",
+    r"\b(no that'?s not|that'?s wrong|not what i asked|try again|redo this|"
+    r"you'?re failing|stop doing|that didn'?t work|you missed|"
+    r"don'?t do that|that'?s incorrect|fix this|restart that)\b",
     re.IGNORECASE,
 )
 SIMPLIFY_PATTERNS = re.compile(
-    r"\b(simpler|shorter|too long|brief|tl;?dr|concise|just say|cut it down|"
-    r"less detail|too much)\b",
+    r"\b(too long|make it shorter|too much detail|simpler|just say|cut it down|"
+    r"less detail|too verbose|brief version|tl;?dr|concise|"
+    r"just give me the answer|stop explaining)\b",
     re.IGNORECASE,
 )
 DETAIL_PATTERNS = re.compile(
-    r"\b(more detail|in depth|in-depth|deeper|elaborate|expand|explain more|"
-    r"go deeper|more context|break it down)\b",
+    r"\b(more detail|in depth|in-depth|go deeper|elaborate on|expand on|"
+    r"explain more|more context|break it down further)\b",
     re.IGNORECASE,
 )
 POSITIVE_PATTERNS = re.compile(
-    r"\b(love|perfect|great|good job|nice|excellent|awesome|great work|"
-    r"well done|spot on|nailed it|that's right|correct|good)\b",
+    r"\b(love what you|perfect that'?s|great work|excellent|awesome job|"
+    r"well done|spot on|nailed it|that'?s exactly what i wanted|"
+    r"really good response|more like me|sounds like me)\b",
     re.IGNORECASE,
 )
 COMPLAINT_PATTERNS = re.compile(
-    r"\b(useless|waste|stupid|hate|terrible|awful|broken|fail|failing|"
-    r"annoying|frustrating|pointless)\b",
+    r"\b(useless response|waste of time|this is stupid|hate this response|"
+    r"terrible response|awful output|completely broken|"
+    r"this doesn'?t sound like me|too technical|too formal|"
+    r"a lot of ai slop|too much ai slop)\b",
     re.IGNORECASE,
 )
 
@@ -223,33 +230,55 @@ def compute_voice_stats(messages: list[dict]) -> dict:
 
 
 def compute_preference_signals(messages: list[dict]) -> dict:
-    """Count preference signals from messages."""
-    corrections = 0
-    complaints = 0
-    simplify = 0
-    detail = 0
-    positive = 0
+    """
+    Count preference signals from eligible messages.
+    Stores detailed evidence: message IDs, session IDs, excerpts, confidence.
+    """
+    signals = {
+        "corrections": {"count": 0, "message_ids": [], "sessions": set(), "excerpts": [], "confidence": 0.0},
+        "complaints": {"count": 0, "message_ids": [], "sessions": set(), "excerpts": [], "confidence": 0.0},
+        "simplify_requests": {"count": 0, "message_ids": [], "sessions": set(), "excerpts": [], "confidence": 0.0},
+        "detail_requests": {"count": 0, "message_ids": [], "sessions": set(), "excerpts": [], "confidence": 0.0},
+        "positive_feedback": {"count": 0, "message_ids": [], "sessions": set(), "excerpts": [], "confidence": 0.0},
+    }
+    
+    pattern_map = [
+        ("corrections", CORRECTION_PATTERNS),
+        ("complaints", COMPLAINT_PATTERNS),
+        ("simplify_requests", SIMPLIFY_PATTERNS),
+        ("detail_requests", DETAIL_PATTERNS),
+        ("positive_feedback", POSITIVE_PATTERNS),
+    ]
     
     for m in messages:
         content = m["content"]
-        if CORRECTION_PATTERNS.search(content):
-            corrections += 1
-        if COMPLAINT_PATTERNS.search(content):
-            complaints += 1
-        if SIMPLIFY_PATTERNS.search(content):
-            simplify += 1
-        if DETAIL_PATTERNS.search(content):
-            detail += 1
-        if POSITIVE_PATTERNS.search(content):
-            positive += 1
+        msg_id = m.get("id", 0)
+        session_id = m.get("session_id", "")
+        msg_confidence = m.get("confidence", 0.5)
+        
+        for signal_name, pattern in pattern_map:
+            if pattern.search(content):
+                sig = signals[signal_name]
+                sig["count"] += 1
+                sig["message_ids"].append(msg_id)
+                sig["sessions"].add(session_id)
+                sig["excerpts"].append(content[:100])
+                # Confidence: higher if message is natural and appears across sessions
+                sig["confidence"] = min(1.0, msg_confidence * 0.7 + 0.3)
     
-    return {
-        "corrections": corrections,
-        "complaints": complaints,
-        "simplify_requests": simplify,
-        "detail_requests": detail,
-        "positive_feedback": positive,
-    }
+    # Convert session sets to sorted lists and compute aggregate confidence
+    for sig in signals.values():
+        sig["sessions"] = sorted(list(sig["sessions"]))
+        sig["session_count"] = len(sig["sessions"])
+        # Lower confidence if all signals from one session
+        if sig["count"] > 0 and sig["session_count"] == 1:
+            sig["confidence"] *= 0.6
+    
+    # Also return a flat summary for backward compat
+    summary = {name: sig["count"] for name, sig in signals.items()}
+    summary["details"] = {name: {k: v for k, v in sig.items() if k != "sessions"} for name, sig in signals.items()}
+    
+    return summary
 
 
 def compute_comparison(text_stats: dict, voice_stats: dict) -> dict:
@@ -324,12 +353,19 @@ def main():
     voice_stats = compute_voice_stats(natural_voice)
     comparison = compute_comparison(text_stats, voice_stats)
     
-    # Preference signals (from all messages)
+    # Preference signals (from appropriate human-authored messages only)
+    # Include natural, correction, complaint, request_simplify, request_detail, positive_feedback
+    # Exclude code_heavy, pasted_content, system_generated, command, boilerplate
+    SIGNAL_TYPES = {"natural", "correction", "complaint", "request_simplify", "request_detail", "positive_feedback"}
+    signal_eligible = [m for m in text_messages + voice_messages
+                       if m.get("message_type", "natural") in SIGNAL_TYPES
+                       and m.get("confidence", 0.5) >= 0.3]
+    pref_signals = compute_preference_signals(signal_eligible)
+    
     all_messages = text_messages + voice_messages
-    pref_signals = compute_preference_signals(all_messages)
     
     # Meta
-    all_for_meta = text_messages + voice_messages
+    all_for_meta = all_messages
     date_range = get_date_range(all_for_meta)
     sessions = get_sessions_covered(all_for_meta)
     

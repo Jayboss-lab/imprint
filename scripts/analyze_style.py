@@ -139,31 +139,71 @@ def prepare_analysis_input(text_messages: list, voice_messages: list,
 
 
 def build_analysis_prompt(analysis_input: str, computed_stats: dict | None,
-                          existing_profile: dict | None) -> str:
-    """Build the v0.3 LLM analysis prompt."""
+                          existing_profile: dict | None,
+                          char_budget: int = 80000) -> str:
+    """Build the v0.3 LLM analysis prompt, enforcing total budget."""
     
+    # Budget allocation:
+    # - Fixed instructions: ~2000 chars
+    # - Statistics: ~5000 chars (compact if needed)
+    # - Existing profile: ~3000 chars (compact if needed)
+    # - Message samples: remaining budget
+    FIXED_INSTRUCTIONS = 2000
+    STATS_BUDGET = min(8000, char_budget * 0.1)
+    PROFILE_BUDGET = min(4000, char_budget * 0.05)
+    SAMPLES_BUDGET = char_budget - FIXED_INSTRUCTIONS - STATS_BUDGET - PROFILE_BUDGET
+    
+    # Compact statistics if needed
     stats_section = ""
     if computed_stats:
-        stats_section = f"""
-DETERMINISTIC STATISTICS (computed by code, not by you):
-{json.dumps(computed_stats, indent=2)}
-
-These statistics are EVIDENCE. Interpret them. Do not contradict them.
-For example, if profanity_per_1000 is 0.5, the frequency is "rare", not "high".
-If the avg_length_chars is 45, the user writes short messages.
-"""
+        stats_json = json.dumps(computed_stats, indent=2)
+        if len(stats_json) > STATS_BUDGET:
+            # Compact: keep only key metrics
+            ts = computed_stats.get("text_stats", {})
+            vs = computed_stats.get("voice_stats", {})
+            ps = computed_stats.get("preference_signals", {})
+            compact = {
+                "text": {
+                    "count": ts.get("message_count", 0),
+                    "avg_chars": ts.get("avg_length_chars", 0),
+                    "avg_sentence_len": ts.get("avg_sentence_length", 0),
+                    "question_freq": ts.get("question_frequency", 0),
+                    "profanity_per_1k": ts.get("profanity_per_1000", 0),
+                    "top_words": ts.get("top_words", [])[:10],
+                    "openings": ts.get("common_openings", [])[:5],
+                    "endings": ts.get("common_endings", [])[:5],
+                },
+                "voice": {
+                    "count": vs.get("message_count", 0),
+                    "avg_chars": vs.get("avg_length_chars", 0),
+                    "fillers": vs.get("filler_word_frequency", {}),
+                },
+                "signals": {k: v for k, v in ps.items() if k != "details"},
+            }
+            stats_json = json.dumps(compact, indent=2)
+        stats_section = f"\nDETERMINISTIC STATISTICS (computed by code, not by you):\n{stats_json}\n"
     
+    # Compact existing profile if needed
     profile_context = ""
     if existing_profile:
-        profile_context = f"""
-You are UPDATING an existing v0.3 profile. Current profile:
-{json.dumps(existing_profile, indent=2)}
-
-Refine based on new evidence below. Keep stable traits, update changed ones.
-Do not amplify traits — converge toward the user, not exaggerate them.
-"""
+        if isinstance(existing_profile, dict):
+            profile_json = json.dumps(existing_profile, indent=2)
+            if len(profile_json) > PROFILE_BUDGET:
+                # Compact: keep only meta, maturity, and confidence scores
+                compact = {
+                    "version": existing_profile.get("meta", {}).get("profile_version", "?"),
+                    "maturity": existing_profile.get("maturity", "?"),
+                    "style_confidence": {k: v.get("confidence", 0) for k, v in existing_profile.get("communication_style", {}).items() if isinstance(v, dict)},
+                    "pref_confidence": {k: v.get("confidence", 0) for k, v in existing_profile.get("communication_preferences", {}).items() if isinstance(v, dict)},
+                }
+                profile_json = json.dumps(compact, indent=2)
+            profile_context = f"\nEXISTING PROFILE (update, don't rewrite):\n{profile_json}\n"
     
-    return f"""{profile_context}{stats_section}
+    # Truncate samples to fit remaining budget
+    if len(analysis_input) > SAMPLES_BUDGET:
+        analysis_input = analysis_input[:int(SAMPLES_BUDGET)] + "\n[... truncated to fit budget ...]"
+    
+    prompt = f"""{profile_context}{stats_section}
 You are a communication style analyst. Below are real messages from a person,
 plus deterministic statistics computed from their full message history.
 
@@ -209,6 +249,8 @@ Use "avoid_words" instead of "words_never_used" — a limited sample cannot prov
 a word is never used, only that it's unlikely.
 
 Output ONLY the YAML. No commentary."""
+    
+    return prompt
 
 
 def main():
@@ -247,8 +289,8 @@ def main():
     analysis_input = prepare_analysis_input(text_messages, voice_messages,
                                              args.max_messages, args.char_budget)
     
-    # Build prompt
-    prompt = build_analysis_prompt(analysis_input, stats, existing)
+    # Build prompt with total budget enforcement
+    prompt = build_analysis_prompt(analysis_input, stats, existing, args.char_budget)
     
     # Save prompt
     prompt_path = CACHE_DIR / "analysis_prompt.txt"
@@ -264,7 +306,8 @@ def main():
     
     # Stats summary
     if text_natural:
-        avg_len = sum(len(m["content"]) for m in text_natural[:100]) / min(len(text_natural[:100]), 1)
+        sample = text_natural[:100]
+        avg_len = sum(len(m["content"]) for m in sample) / max(len(sample), 1)
         print(f"\nNatural message stats:")
         print(f"  Text: {len(text_natural):,} messages")
         print(f"  Voice: {len(voice_natural):,} transcripts")

@@ -314,42 +314,67 @@ def compile_write_as_user_mode(traits: dict, profile: dict) -> str:
     return "\n".join(lines)
 
 
-def inject_into_source_of_truth(content: str, sot_path: str) -> bool:
+def inject_into_source_of_truth(content: str, sot_path: str, repair: bool = False) -> tuple[bool, str | None]:
     """
-    Atomically replace the content between IMPRINT markers in the source-of-truth file.
-    Returns True if successful.
+    Atomically replace content between IMPRINT markers in the source-of-truth file.
+    
+    Returns (success, error_message). On malformed markers, fails safely unless
+    repair=True. Creates a backup before every successful injection.
     """
     sot = Path(sot_path)
     if not sot.exists():
-        print(f"Warning: source-of-truth file not found at {sot_path}")
-        print("Skipping injection. Use --dry-run to preview without writing.")
-        return False
+        return False, f"Source-of-truth file not found: {sot_path}"
     
     with open(sot) as f:
         original = f.read()
     
-    # Check if markers exist
-    if START_MARKER not in original:
-        # Append at end with markers
+    start_count = original.count(START_MARKER)
+    end_count = original.count(END_MARKER)
+    start_pos = original.find(START_MARKER)
+    end_pos = original.find(END_MARKER)
+    
+    # Check for malformed markers
+    if start_count == 0 and end_count == 0:
+        # No markers — append at end (this is OK, not malformed)
+        new_content = original.rstrip() + "\n\n" + content + "\n"
+    elif start_count != end_count:
+        # One marker missing
+        if not repair:
+            return False, f"Malformed markers: {start_count} START and {end_count} END markers. Use --repair to fix."
+        # Repair: remove all markers and append fresh
+        new_content = original.rstrip() + "\n\n" + content + "\n"
+    elif start_count > 1:
+        # Duplicated markers
+        if not repair:
+            return False, f"Duplicated markers: {start_count} START markers found. Use --repair to fix."
+        # Repair: remove all marker blocks and append fresh
+        pattern = re.compile(re.escape(START_MARKER) + r".*?" + re.escape(END_MARKER), re.DOTALL)
+        new_content = pattern.sub("", original).rstrip() + "\n\n" + content + "\n"
+    elif end_pos < start_pos:
+        # Out of order
+        if not repair:
+            return False, "Markers out of order: END before START. Use --repair to fix."
         new_content = original.rstrip() + "\n\n" + content + "\n"
     else:
-        # Replace between markers
-        pattern = re.compile(
-            re.escape(START_MARKER) + r".*?" + re.escape(END_MARKER),
-            re.DOTALL
-        )
+        # Normal case — replace between markers
+        pattern = re.compile(re.escape(START_MARKER) + r".*?" + re.escape(END_MARKER), re.DOTALL)
         if pattern.search(original):
             new_content = pattern.sub(content, original)
         else:
-            # Malformed markers — append
-            new_content = original.rstrip() + "\n\n" + content + "\n"
+            return False, "Could not match marker pattern despite presence of both markers."
+    
+    # Create backup before writing
+    backup_path = sot.with_suffix(sot.suffix + ".bak")
+    with open(backup_path, "w") as f:
+        f.write(original)
     
     # Atomic write via temp file
     tmp_path = sot.with_suffix(".tmp")
     with open(tmp_path, "w") as f:
         f.write(new_content)
     tmp_path.replace(sot)
-    return True
+    
+    return True, None
 
 
 def main():
@@ -388,9 +413,35 @@ def main():
     with open(DEFAULT_RUNTIME, "w") as f:
         f.write(normal_block)
     
+    # Calculate hashes
+    runtime_hash = compute_hash(normal_block)
+    source_hash = compute_hash(profile_path.read_text())
+    
     print(f"Runtime profile compiled: {DEFAULT_RUNTIME}")
     print(f"Write-as-user profile: {write_path}")
-    print(f"Runtime hash: {compute_hash(normal_block)[:8]}")
+    print(f"Runtime hash: {runtime_hash[:8]}")
+    print(f"Source hash: {source_hash[:8]}")
+    
+    # Update profile metadata atomically
+    try:
+        import yaml
+        with open(profile_path) as f:
+            profile_data = yaml.safe_load(f) or {}
+        if "meta" not in profile_data:
+            profile_data["meta"] = {}
+        profile_data["meta"]["source_hash"] = source_hash
+        profile_data["meta"]["compiled_hash"] = runtime_hash
+        profile_data["meta"]["last_compiled"] = datetime.now(timezone.utc).isoformat()
+        # Atomic write
+        tmp_path = profile_path.with_suffix(".tmp")
+        with open(tmp_path, "w") as f:
+            yaml.dump(profile_data, f, default_flow_style=False, sort_keys=False)
+        tmp_path.replace(profile_path)
+        print(f"Profile metadata updated: source_hash={source_hash[:8]}, compiled_hash={runtime_hash[:8]}")
+    except ImportError:
+        print("Warning: PyYAML not available — profile metadata not updated")
+    except Exception as e:
+        print(f"Warning: Could not update profile metadata: {e}")
     
     if args.dry_run:
         print("\n" + "=" * 60)
@@ -402,11 +453,27 @@ def main():
     # Inject into source of truth
     sot_path = config.get("source_of_truth_path", "")
     if sot_path:
-        success = inject_into_source_of_truth(normal_block, sot_path)
+        success, error = inject_into_source_of_truth(normal_block, sot_path)
         if success:
             print(f"Injected into: {sot_path}")
+            # Verify injected block hash matches runtime hash
+            with open(sot_path) as f:
+                sot_content = f.read()
+            if START_MARKER in sot_content and END_MARKER in sot_content:
+                import re as _re
+                match = _re.search(
+                    _re.escape(START_MARKER) + r".*?" + _re.escape(END_MARKER),
+                    sot_content, _re.DOTALL
+                )
+                if match:
+                    injected_hash = compute_hash(match.group())
+                    if injected_hash == runtime_hash:
+                        print(f"✓ Injected block hash matches runtime hash")
+                    else:
+                        print(f"⚠ Injected block hash ({injected_hash[:8]}) does not match runtime hash ({runtime_hash[:8]})")
         else:
-            print(f"Failed to inject — saved to {DEFAULT_RUNTIME} instead")
+            print(f"Failed to inject: {error}")
+            print(f"Saved to {DEFAULT_RUNTIME} instead")
     else:
         print(f"No source_of_truth_path in config — saved to {DEFAULT_RUNTIME}")
         print("Set source_of_truth_path in config.yaml to enable injection.")

@@ -29,10 +29,38 @@ CONFIG_PATH = DATA_DIR / "config.yaml"
 
 
 def load_json(path: Path) -> dict | None:
+    """Load a JSON file (for cache/stats files)."""
     if not path.exists():
         return None
     with open(path) as f:
         return json.load(f)
+
+
+def load_yaml_config(path: Path) -> dict | None:
+    """Load a YAML config file. Returns None if missing or no yaml module."""
+    if not path.exists():
+        return None
+    try:
+        import yaml
+        with open(path) as f:
+            return yaml.safe_load(f) or {}
+    except ImportError:
+        # Fallback: parse simple key: value pairs
+        result = {}
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if ":" in line:
+                key, val = line.split(":", 1)
+                val = val.strip().strip('"').strip("'")
+                if val.lower() in ("true", "false"):
+                    result[key.strip()] = val.lower() == "true"
+                elif val.replace(".", "").replace("-", "").isdigit():
+                    result[key.strip()] = float(val) if "." in val else int(val)
+                else:
+                    result[key.strip()] = val
+        return result if result else None
 
 
 def load_profile() -> dict | None:
@@ -102,7 +130,7 @@ def report_status():
         print("  Run extract_style.py + compute_stats.py + analyze_style.py to create one")
     
     # Config
-    config = load_json(CONFIG_PATH) if CONFIG_PATH.exists() else None
+    config = load_yaml_config(CONFIG_PATH)
     print(f"\nConfig:")
     if config:
         sot = config.get("source_of_truth_path", "")
@@ -144,8 +172,8 @@ def report_status():
         errors.append("Profile is in observing stage — not enough data for runtime")
     if not RUNTIME_PATH.exists():
         errors.append("No compiled runtime — run compile_runtime_profile.py")
-    config = load_json(CONFIG_PATH) if CONFIG_PATH.exists() else {}
-    if config and not config.get("source_of_truth_path"):
+    config = load_yaml_config(CONFIG_PATH) or {}
+    if not config.get("source_of_truth_path"):
         errors.append("No source_of_truth_path in config — runtime injection disabled")
     
     if errors:
@@ -165,8 +193,8 @@ def report_explain():
         print("No profile found. Nothing to explain.")
         return
     
-    config = load_json(CONFIG_PATH) if CONFIG_PATH.exists() else {}
-    threshold = config.get("runtime_confidence_threshold", 0.6) if config else 0.6
+    config = load_yaml_config(CONFIG_PATH) or {}
+    threshold = config.get("runtime_confidence_threshold", 0.6)
     
     cp = profile.get("communication_preferences", {})
     cs = profile.get("communication_style", {})
