@@ -378,6 +378,86 @@ def test_runtime_compiler_appends_if_no_markers():
     os.unlink(sot_path)
 
 
+def test_normal_runtime_compiles_only_targeted_pilot_preferences():
+    """Normal runtime should keep useful traits and omit the four harmful rules."""
+    from compile_runtime_profile import compile_normal_mode
+
+    traits = {
+        "preferences": {
+            "context_preference": {"amount": "minimal", "conclusions_first": True},
+            "instruction_style": {"preference": "prose"},
+            "decision_making": {"prefers": "firm recommendation"},
+            "follow_up_questions": {"welcome": "yes"},
+            "agent_profanity": {"tolerance": "casual"},
+        },
+        "style": {
+            "directness": {"level": "very direct"},
+            "formality": {"level": "very low"},
+            "message_structure": {"typical_length": "Text: very short (1-3 sentences)."},
+        },
+    }
+    profile = {"meta": {"profile_version": "0.3.0"}, "maturity": "stable"}
+
+    block = compile_normal_mode(traits, profile)
+
+    for expected in [
+        "Give conclusions first, then reasoning",
+        "Directness: very direct",
+        "Formality: very low",
+        "Give the answer or first useful action before explanation.",
+        "Use the shortest complete answer. Preserve necessary risks, conditions, placeholders and next steps.",
+        "Match format to the task: checklist for diagnosis, prose for explanation, copy-ready text for drafts.",
+        "Keep factual restraint silent. Do not volunteer defensive disclaimers or claims about background activity.",
+        "Make firm recommendations only when evidence supports them; otherwise state the condition clearly.",
+        "Use natural plain language and avoid generic assistant filler without imitating the user's vocabulary.",
+        "Preserve factual accuracy and technical precision",
+        "Do NOT force catchphrases or signature phrases",
+        "Do NOT introduce spelling errors or typos deliberately",
+        "Do NOT use excessive profanity",
+    ]:
+        assert expected in block
+
+    for removed in [
+        "Instruction style:",
+        "Decision support:",
+        "Follow-up questions:",
+        "Match their typical message length:",
+    ]:
+        assert removed not in block
+
+
+def test_runtime_injection_removes_exact_legacy_v02_treatment_block():
+    """Injection should remove stale v0.2 treatment without touching other content."""
+    from compile_runtime_profile import inject_into_source_of_truth, START_MARKER, END_MARKER
+
+    legacy = """## IMPRINT — Communication Style (v0.2)
+Source: old profile
+
+TALK LIKE JAY, NOT LIKE AI:
+- stale treatment rule
+
+"""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as f:
+        f.write(f"Keep before\n\n{legacy}{START_MARKER}\nOld runtime\n{END_MARKER}\n\nKeep after\n")
+        f.flush()
+        sot_path = f.name
+
+    new_block = f"{START_MARKER}\nNew runtime\n{END_MARKER}"
+    success, error = inject_into_source_of_truth(new_block, sot_path)
+
+    assert success, error
+    content = Path(sot_path).read_text()
+    assert "## IMPRINT — Communication Style (v0.2)" not in content
+    assert "TALK LIKE JAY" not in content
+    assert "stale treatment rule" not in content
+    assert "Keep before" in content
+    assert "New runtime" in content
+    assert "Keep after" in content
+
+    os.unlink(sot_path)
+    os.unlink(sot_path + ".bak")
+
+
 def test_hash_computation():
     """Hash should be deterministic and short."""
     from compile_runtime_profile import compute_hash

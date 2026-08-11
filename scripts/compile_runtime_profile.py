@@ -36,6 +36,7 @@ DEFAULT_RUNTIME = DATA_DIR / "runtime_profile.txt"
 # Markers for source-of-truth injection
 START_MARKER = "<!-- IMPRINT:RUNTIME:START -->"
 END_MARKER = "<!-- IMPRINT:RUNTIME:END -->"
+LEGACY_V02_HEADING = "## IMPRINT — Communication Style (v0.2)"
 
 # Confidence threshold for runtime promotion
 DEFAULT_CONFIDENCE_THRESHOLD = 0.6
@@ -184,19 +185,6 @@ def compile_normal_mode(traits: dict, profile: dict) -> str:
         else:
             pref_lines.append(f"- Context amount: {amount}")
     
-    ist = prefs.get("instruction_style", {})
-    if ist:
-        pref_lines.append(f"- Instruction style: {ist.get('preference', 'prose')}")
-    
-    dm = prefs.get("decision_making", {})
-    if dm:
-        prefers = dm.get("prefers", "options")
-        pref_lines.append(f"- Decision support: prefers {prefers}")
-    
-    fq = prefs.get("follow_up_questions", {})
-    if fq:
-        pref_lines.append(f"- Follow-up questions: {fq.get('welcome', 'sometimes')}")
-    
     ap = prefs.get("agent_profanity", {})
     if ap:
         pref_lines.append(f"- Agent profanity: {ap.get('tolerance', 'none')}")
@@ -230,11 +218,7 @@ def compile_normal_mode(traits: dict, profile: dict) -> str:
     if pun:
         style_lines.append(f"- Punctuation: {pun.get('style', 'moderate')}")
     
-    ms = style.get("message_structure", {})
-    if ms:
-        length = ms.get("typical_length", "varies")
-        style_lines.append(f"- Match their typical message length: {length}")
-    
+
     # Build the block
     lines.append(START_MARKER)
     lines.append(f"# Imprint Runtime v{profile.get('meta', {}).get('profile_version', '?')} (hash: {compute_hash(str(traits))[:8]})")
@@ -255,6 +239,12 @@ def compile_normal_mode(traits: dict, profile: dict) -> str:
     
     lines.append("")
     lines.append("## Rules")
+    lines.append("- Give the answer or first useful action before explanation.")
+    lines.append("- Use the shortest complete answer. Preserve necessary risks, conditions, placeholders and next steps.")
+    lines.append("- Match format to the task: checklist for diagnosis, prose for explanation, copy-ready text for drafts.")
+    lines.append("- Keep factual restraint silent. Do not volunteer defensive disclaimers or claims about background activity.")
+    lines.append("- Make firm recommendations only when evidence supports them; otherwise state the condition clearly.")
+    lines.append("- Use natural plain language and avoid generic assistant filler without imitating the user's vocabulary.")
     lines.append("- Do NOT force catchphrases or signature phrases into responses")
     lines.append("- Do NOT introduce spelling errors or typos deliberately")
     lines.append("- Do NOT use excessive profanity — match user's level only if high confidence")
@@ -342,6 +332,15 @@ def compile_write_as_user_mode(traits: dict, profile: dict) -> str:
     return "\n".join(lines)
 
 
+def remove_legacy_v02_treatment(content: str) -> str:
+    """Remove the exact stale v0.2 treatment block preceding the v0.3 runtime."""
+    pattern = re.compile(
+        r"^" + re.escape(LEGACY_V02_HEADING) + r"\n.*?(?=^" + re.escape(START_MARKER) + r"$)",
+        re.MULTILINE | re.DOTALL,
+    )
+    return pattern.sub("", content)
+
+
 def inject_into_source_of_truth(content: str, sot_path: str, repair: bool = False) -> tuple[bool, str | None]:
     """
     Atomically replace content between IMPRINT markers in the source-of-truth file.
@@ -354,7 +353,9 @@ def inject_into_source_of_truth(content: str, sot_path: str, repair: bool = Fals
         return False, f"Source-of-truth file not found: {sot_path}"
     
     with open(sot) as f:
-        original = f.read()
+        disk_original = f.read()
+
+    original = remove_legacy_v02_treatment(disk_original)
     
     start_count = original.count(START_MARKER)
     end_count = original.count(END_MARKER)
@@ -394,7 +395,7 @@ def inject_into_source_of_truth(content: str, sot_path: str, repair: bool = Fals
     # Create backup before writing
     backup_path = sot.with_suffix(sot.suffix + ".bak")
     with open(backup_path, "w") as f:
-        f.write(original)
+        f.write(disk_original)
     
     # Atomic write via temp file
     tmp_path = sot.with_suffix(".tmp")
